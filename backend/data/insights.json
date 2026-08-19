@@ -21,12 +21,286 @@
         "tool"
       ],
       "timestamp": 1787157532434
+    },
+    {
+      "id": "95346",
+      "task": "hi",
+      "insightCount": 1,
+      "themes": [
+        "ang",
+        "folder",
+        "workspace",
+        "default",
+        "app",
+        "para",
+        "iyon",
+        "akong",
+        "projects",
+        "view"
+      ],
+      "timestamp": 1787166618975
+    },
+    {
+      "id": "95346",
+      "task": "hi",
+      "insightCount": 1,
+      "themes": [
+        "folder"
+      ],
+      "timestamp": 1787166781136
+    },
+    {
+      "id": "88668",
+      "task": "hey",
+      "insightCount": 5,
+      "themes": [
+        "ang",
+        "workspace",
+        "folder",
+        "default",
+        "set",
+        "active",
+        "kung",
+        "projects",
+        "view",
+        "err"
+      ],
+      "timestamp": 1787166809472
+    },
+    {
+      "id": "96200",
+      "task": "a install mo dun sa workspace folder yung obsidian vault mo. After nyan, maalala nya na lahat",
+      "insightCount": 2,
+      "themes": [
+        "after"
+      ],
+      "timestamp": 1787167246806
+    },
+    {
+      "id": "97127",
+      "skill": "coding",
+      "task": "hi can you build me a landing page for coffee shop?? make it immersive and aesthetic design",
+      "insightCount": 6,
+      "themes": [
+        "class",
+        "div",
+        "var",
+        "span",
+        "reveal",
+        "font",
+        "btn",
+        "color",
+        "href",
+        "hero"
+      ],
+      "timestamp": 1787168326679
+    },
+    {
+      "id": "97127",
+      "skill": "coding",
+      "task": "hi can you build me a landing page for coffee shop?? make it immersive and aesthetic design",
+      "insightCount": 7,
+      "themes": [
+        "var",
+        "font",
+        "color",
+        "transform",
+        "background",
+        "cream",
+        "display",
+        "border",
+        "size",
+        "margin"
+      ],
+      "timestamp": 1787168470869
+    },
+    {
+      "id": "74539",
+      "task": "hi",
+      "insightCount": 1,
+      "themes": [],
+      "timestamp": 1787168689647
+    },
+    {
+      "id": "67501",
+      "skill": "coding",
+      "task": "Can you create a coffee landing page immersive and aesthetic designs",
+      "insightCount": 2,
+      "themes": [
+        "var",
+        "border",
+        "font",
+        "rgba",
+        "background",
+        "color",
+        "display",
+        "width",
+        "height",
+        "transform"
+      ],
+      "timestamp": 1787168693232
+    },
+    {
+      "id": "20898",
+      "task": "hi",
+      "insightCount": 2,
+      "themes": [],
+      "timestamp": 1787169946107
+    },
+    {
+      "id": "72410",
+      "skill": "coding",
+      "task": "can you create a simple function login page",
+      "insightCount": 3,
+      "themes": [
+        "quotes",
+        "cmd",
+        "double",
+        "use",
+        "html",
+        "single",
+        "command",
+        "node",
+        "but",
+        "content"
+      ],
+      "timestamp": 1787170535428
+    },
+    {
+      "id": "98165",
+      "skill": "coding",
+      "task": "hi",
+      "insightCount": 5,
+      "themes": [
+        "page",
+        "login",
+        "html",
+        "css",
+        "demo",
+        "index",
+        "script",
+        "created",
+        "style",
+        "info"
+      ],
+      "timestamp": 1787170770015
+    },
+    {
+      "id": "11934",
+      "task": "hi",
+      "insightCount": 3,
+      "themes": [
+        "class",
+        "div",
+        "button",
+        "svg",
+        "span",
+        "stroke",
+        "password",
+        "input",
+        "gradient",
+        "label"
+      ],
+      "timestamp": 1787170986418
+    },
+    {
+      "id": "47629",
+      "task": "hi",
+      "insightCount": 5,
+      "themes": [
+        "ang",
+        "login",
+        "page",
+        "message",
+        "script",
+        "success",
+        "index",
+        "html",
+        "form",
+        "button"
+      ],
+      "timestamp": 1787171471074
+    },
+    {
+      "id": "47629",
+      "task": "hi",
+      "insightCount": 1,
+      "themes": [
+        "lang"
+      ],
+      "timestamp": 1787171476994
     }
   ],
   "patterns": {
-    "debugging": 1
+    "debugging": 1,
+    "coding": 5
   },
   "themeFrequency": {
-    "tool": 1
+    "tool": 1,
+    "ang": 3,
+    "folder": 3,
+    "workspace": 2,
+    "default": 2,
+    "app": 1,
+    "para": 1,
+    "iyon": 1,
+    "akong": 1,
+    "projects": 2,
+    "view": 2,
+    "set": 1,
+    "active": 1,
+    "kung": 1,
+    "err": 1,
+    "after": 1,
+    "class": 2,
+    "div": 2,
+    "var": 3,
+    "span": 2,
+    "reveal": 1,
+    "font": 3,
+    "btn": 1,
+    "color": 3,
+    "href": 1,
+    "hero": 1,
+    "transform": 2,
+    "background": 2,
+    "cream": 1,
+    "display": 2,
+    "border": 2,
+    "size": 1,
+    "margin": 1,
+    "rgba": 1,
+    "width": 1,
+    "height": 1,
+    "quotes": 1,
+    "cmd": 1,
+    "double": 1,
+    "use": 1,
+    "html": 3,
+    "single": 1,
+    "command": 1,
+    "node": 1,
+    "but": 1,
+    "content": 1,
+    "page": 2,
+    "login": 2,
+    "css": 1,
+    "demo": 1,
+    "index": 2,
+    "script": 2,
+    "created": 1,
+    "style": 1,
+    "info": 1,
+    "button": 2,
+    "svg": 1,
+    "stroke": 1,
+    "password": 1,
+    "input": 1,
+    "gradient": 1,
+    "label": 1,
+    "message": 1,
+    "success": 1,
+    "form": 1,
+    "lang": 1
   }
 }

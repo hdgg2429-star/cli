@@ -219,8 +219,10 @@
     "54054": [
       "fix.js",
       "HermesErrorTest.java",
+      "index.html",
       "LoopCounter.java",
-      "package-lock.json"
+      "package-lock.json",
+      "style.css"
     ],
     "69073": [],
     "01110": [
@@ -235,12 +237,8 @@
       "backend/data/experiments.json",
       "backend/data/insights.json",
       "backend/data/memory.json",
-      "backend/data/pastes/51081.js",
       "backend/data/projects.json",
       "backend/data/settings.json",
-      "backend/data/uploads/00716.png",
-      "backend/data/uploads/41055.png",
-      "backend/data/uploads/60241.png",
       "backend/hermes.js",
       "backend/knowledge.js",
       "backend/memory.js",
@@ -289,6 +287,10 @@
       "installed-packages.txt",
       "landing/index.html",
       "landing/style.css",
+      "login-page/index.html",
+      "login-page/script.js",
+      "login-page/style.css",
+      "login-page-test.txt",
       "package.json",
       "requirements.txt",
       "start.bat"

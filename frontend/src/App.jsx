@@ -24,6 +24,7 @@ import {
   getSettings,
   learnProjectMemory,
   parseFindings,
+  previewFix,
   refreshProject,
   removeVault,
   replyExperiment,
@@ -438,6 +439,9 @@ function ApprovalPrompt({ exp, onApprove }) {
           <span className={`approval-risk ${risk}`}>{risk} risk</span>
         </div>
         {argsText && <div className="approval-args mono">{argsText}</div>}
+        <p className="approval-reason">
+          {pending.explanation || "Review this action before allowing it."}
+        </p>
         {pending.risk?.reason && <p className="approval-reason">{pending.risk.reason}</p>}
         <div className="approval-actions">
           <button className="btn ghost" disabled={busy} onClick={() => decide("deny")}>
@@ -775,6 +779,16 @@ function DiagnosisActions({ exp, onReply, onApplyFix }) {
     }
   };
 
+  const openPreview = async () => {
+    setApply({ phase: "previewing" });
+    try {
+      const data = await previewFix(exp.id);
+      setApply({ phase: "confirm", preview: data.previewFix });
+    } catch (err) {
+      setApply({ phase: "error", msg: err.message });
+    }
+  };
+
   return (
     <>
       <div className="diag-actions">
@@ -800,7 +814,7 @@ function DiagnosisActions({ exp, onReply, onApplyFix }) {
               ? ""
               : "Needs a project attached and a diagnosis with a fix + file location"
           }
-          onClick={() => setApply({ phase: "confirm" })}
+          onClick={openPreview}
         >
           <Icon name="arrow" size={13} /> Apply Fix
         </button>
@@ -840,9 +854,20 @@ function DiagnosisActions({ exp, onReply, onApplyFix }) {
                   <Icon name="wrench" size={13} /> <span className="mono">{targetFile}</span>
                 </div>
                 <p className="apply-note">
-                  The suggested fix will be applied to this file. The original content is saved on the
-                  experiment record for review or rollback.
+                  Preview only. Nothing has changed yet. Review the exact replacement below before applying.
                 </p>
+                {apply.preview && (
+                  <div className="fix-diff">
+                    <div className="fix-diff-col">
+                      <div className="fix-diff-label before">Before</div>
+                      <pre><code>{apply.preview.replaced}</code></pre>
+                    </div>
+                    <div className="fix-diff-col">
+                      <div className="fix-diff-label after">After</div>
+                      <pre><code>{apply.preview.replacement}</code></pre>
+                    </div>
+                  </div>
+                )}
                 <div className="apply-actions">
                   <button className="btn ghost" onClick={() => setApply(null)}>
                     Deny
@@ -856,6 +881,11 @@ function DiagnosisActions({ exp, onReply, onApplyFix }) {
             {apply.phase === "busy" && (
               <p className="apply-note busy">
                 <span className="hint-dot" /> Hermes is preparing and applying the fix…
+              </p>
+            )}
+            {apply.phase === "previewing" && (
+              <p className="apply-note busy">
+                <span className="hint-dot" /> Hermes is preparing a non-mutating preview…
               </p>
             )}
             {apply.phase === "done" && (

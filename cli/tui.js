@@ -64,7 +64,12 @@ const SLASH_COMMANDS = [
   { name: "new", desc: "start a fresh session", insert: "/new" },
   { name: "open", desc: "attach to a session", insert: "/open " },
   { name: "retry", desc: "re-run a task", insert: "/retry " },
+  { name: "resume", desc: "resume latest experiment", insert: "/resume" },
+  { name: "queue", desc: "show queued tasks", insert: "/queue" },
+  { name: "history", desc: "show previous tasks", insert: "/history" },
   { name: "list", desc: "recent experiments", insert: "/list" },
+  { name: "filter", desc: "filter experiments by status", insert: "/filter " },
+  { name: "sort", desc: "sort experiments", insert: "/sort " },
   { name: "cancel", desc: "cancel running task", insert: "/cancel " },
   { name: "delete", desc: "delete an experiment", insert: "/delete " },
   { name: "debug", desc: "force Debugging skill", insert: "/debug " },
@@ -79,8 +84,13 @@ const SLASH_COMMANDS = [
   { name: "connect", desc: "connect a folder", insert: "/connect " },
   { name: "projects", desc: "list projects", insert: "/projects" },
   { name: "project", desc: "set active project", insert: "/project " },
+  { name: "rename-project", desc: "rename a project", insert: "/rename-project " },
+  { name: "remove-project", desc: "remove a project", insert: "/remove-project " },
+  { name: "trust", desc: "change trust level", insert: "/trust " },
+  { name: "check", desc: "show workspace status", insert: "/check" },
   { name: "applyfix", desc: "apply suggested fix", insert: "/applyfix" },
   { name: "rollback", desc: "undo applied fix", insert: "/rollback" },
+  { name: "undo", desc: "undo the last applied fix", insert: "/undo" },
   { name: "skills", desc: "list skills", insert: "/skills" },
   { name: "help", desc: "show help", insert: "/help" },
   { name: "quit", desc: "exit", insert: "/quit" },
@@ -105,9 +115,18 @@ export const state = {
   exp: null,
   currentConversationId: null,
   experiments: [],
+  allExperiments: [],
+  experimentFilter: "all",
+  experimentSort: "newest",
   projects: [],
   skills: [],
   projectId: null,
+  defaultProjectId: null,
+  projectSel: 0,
+  projectScroll: 0,
+  projectHealth: null,
+  checkSel: 0,
+  trustSel: 1,
   backendOk: null,
   backendMsg: "",
   error: "",
@@ -116,6 +135,8 @@ export const state = {
   questions: null,
   qAnswered: {},
   trustLevel: 1,
+  pendingTrustLevel: null,
+  taskQueue: [],
   loading: false,
   quitting: false,
   chatHistory: [],
@@ -264,10 +285,8 @@ function logoBlock(w) {
 
 function headerBlock(w) {
   const lines = [];
-  lines.push(...logoBlock(w));
-  lines.push("");
+  lines.push(centeredLine(w, "HERMES", [C.cyan, C.bold]));
   lines.push(centeredLine(w, "AI Experiment & Developer Assistant", [C.dim]));
-  lines.push("");
   return lines;
 }
 
@@ -400,25 +419,97 @@ async function ensureBackend() {
 }
 
 async function loadExperiments() {
-  state.experiments = await api("/api/experiments").catch(
-    () => state.experiments,
+  state.allExperiments = await api("/api/experiments").catch(
+    () => state.allExperiments,
   );
+  const filtered = state.allExperiments.filter((experiment) =>
+    state.experimentFilter === "all"
+      ? true
+      : experiment.status === state.experimentFilter,
+  );
+  state.experiments = [...filtered].sort((a, b) => {
+    if (state.experimentSort === "oldest") return a.createdAt - b.createdAt;
+    if (state.experimentSort === "status") return String(a.status).localeCompare(String(b.status));
+    return b.createdAt - a.createdAt;
+  });
   state.sel = Math.min(state.sel, Math.max(0, state.experiments.length - 1));
 }
 async function loadProjects() {
   const ps = await api("/api/projects").catch(() => []);
   state.projects = ps;
   if (!ps.some((p) => p.id === state.projectId)) state.projectId = null;
+  if (!ps.some((p) => p.id === state.defaultProjectId)) state.defaultProjectId = null;
+  const preferred = state.projectId || state.defaultProjectId;
+  const preferredIndex = ps.findIndex((p) => p.id === preferred);
+  state.projectSel = Math.min(
+    Math.max(0, preferredIndex >= 0 ? preferredIndex : state.projectSel),
+    Math.max(0, ps.length - 1),
+  );
 }
 async function loadSkills() {
   const d = await api("/api/skills").catch(() => ({ skills: [] }));
   state.skills = d.skills || [];
 }
+async function loadProjectHealth() {
+  if (!state.projectId) {
+    state.projectHealth = null;
+    return;
+  }
+  state.projectHealth = await api(`/api/projects/${state.projectId}/health`).catch(() => null);
+}
 async function loadSettings() {
   try {
     const s = await api("/api/settings");
     state.trustLevel = s.trustLevel || 1;
+    state.defaultProjectId = s.defaultProjectId || null;
+    state.projectId = state.defaultProjectId;
+    state.trustSel = state.trustLevel;
   } catch {}
+}
+
+function detectProjectFromCwd() {
+  const cwd = path.resolve(process.cwd());
+  const matches = state.projects
+    .map((project) => ({
+      project,
+      relative: path.relative(path.resolve(project.path), cwd),
+    }))
+    .filter(({ relative }) => relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative)))
+    .sort((a, b) => path.resolve(b.project.path).length - path.resolve(a.project.path).length);
+  const match = matches[0]?.project;
+  if (!match) return;
+  state.projectId = match.id;
+  state.projectSel = state.projects.findIndex((project) => project.id === match.id);
+  state.status = `Auto-detected project: ${match.name}`;
+}
+
+async function chooseProject(project, mode = "both") {
+  if (mode === "active" || mode === "both") state.projectId = project.id;
+  if (mode === "default" || mode === "both") {
+    await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({ defaultProjectId: project.id }),
+    });
+    state.defaultProjectId = project.id;
+  }
+  const label = mode === "default" ? "Default" : mode === "active" ? "Active" : "Active + default";
+  state.status = `${label}: ${project.name}`;
+}
+
+async function applyTrustLevel(level) {
+  await api("/api/settings", {
+    method: "PUT",
+    body: JSON.stringify({ trustLevel: level }),
+  });
+  state.trustLevel = level;
+  state.trustSel = level;
+  state.pendingTrustLevel = null;
+  const labels = {
+    1: "Suggest only",
+    2: "Auto-fix low risk",
+    3: "Full autonomous",
+  };
+  state.status = `Trust level ${level}: ${labels[level]}`;
 }
 
                                                              
@@ -542,23 +633,23 @@ function skillBlock(s, w, lines) {
                                                               
 
 function renderToolLog(calls, exp, w, body) {
-  const total = calls.length;
-  calls.forEach((t, i) => {
-    const dur =
-      exp.aiCallMs && total
-        ? fmtDur((exp.aiCallMs / total) * (i + 1))
-        : THOUGHT_DURS[i % THOUGHT_DURS.length];
-    body.push(
-      truncateAssemble(w, [[[C.orange, C.bold], "  + Thought: " + dur]]),
-    );
-    body.push(
-      truncateAssemble(w, [[C.dim, "      " + thoughtFor(t.name, t.args)]]),
-    );
+  const hidden = Math.max(0, calls.length - 12);
+  if (hidden) {
+    body.push(truncateAssemble(w, [[C.dim, `  … ${hidden} earlier tool calls hidden`]]));
+  }
+  calls.slice(-12).forEach((t) => {
     const e = toolEntry(t.name, t.args);
     if (e.cmd) {
-      body.push(truncateAssemble(w, [[[C.bold, C.white], "  $ " + e.text]]));
-      if (t.error)
-        body.push(truncateAssemble(w, [[C.red, "  Result: " + t.error]]));
+      const label = /\b(?:powershell|pwsh)(?:\.exe)?\b/i.test(String(e.text))
+        ? "PowerShell"
+        : "Command";
+      body.push(
+        truncateAssemble(w, [
+          [[t.error ? C.red : C.cyan, C.bold], `  ${t.error ? "!" : "→"} ${label}`],
+          [C.dim, `  ${String(e.text).replace(/\s+/g, " ")}`],
+        ]),
+      );
+      if (t.error) body.push(truncateAssemble(w, [[C.red, `    ${String(t.error).slice(0, Math.max(20, w - 8))}`]]));
     } else {
       body.push(
         truncateAssemble(w, [
@@ -729,9 +820,12 @@ function approvalBlock(exp, w, body) {
   const risk = p.risk?.level || "medium";
   const riskColor =
     risk === "high" ? C.red : risk === "low" ? C.green : C.yellow;
+  const command = p.tool === "execute_command" ? String(p.args?.command || "") : "";
   const rows = [
     { s: [[C.bold, C.white]], t: "APPROVAL NEEDED" },
     { s: [C.gray], t: `Action: ${(p.tool || "").replace(/_/g, " ")}` },
+    ...(command ? [{ s: [C.white], t: `Command: ${command}` }] : []),
+    { s: [C.white], t: `What happens: ${command ? "Runs in the attached project folder." : p.explanation || "Review the requested action before allowing it."}` },
     { s: [riskColor, C.bold], t: `Risk: ${String(risk).toUpperCase()}` },
     { s: [C.gray], t: `Reason: ${p.risk?.reason || ""}` },
     { s: [C.gray], t: "[a] Allow once      [t] Allow this task      [d] Deny" },
@@ -906,24 +1000,48 @@ function projectsBody(w, h) {
       ]),
     );
   }
-  for (const p of state.projects) {
+  const maxVisible = Math.max(1, Math.floor((h - 8) / 3));
+  state.projectSel = Math.min(
+    Math.max(0, state.projectSel),
+    Math.max(0, state.projects.length - 1),
+  );
+  const maxScroll = Math.max(0, state.projects.length - maxVisible);
+  state.projectScroll = Math.min(Math.max(0, state.projectScroll), maxScroll);
+  if (state.projectSel < state.projectScroll) state.projectScroll = state.projectSel;
+  if (state.projectSel >= state.projectScroll + maxVisible) {
+    state.projectScroll = state.projectSel - maxVisible + 1;
+  }
+  for (const [index, p] of state.projects
+    .slice(state.projectScroll, state.projectScroll + maxVisible)
+    .entries()) {
+    const actualIndex = state.projectScroll + index;
     const active = p.id === state.projectId;
+    const defaultProject = p.id === state.defaultProjectId;
+    const missing = !p.path || !existsSync(p.path);
     lines.push(
       truncateAssemble(w, [
         [
-          active ? [C.green, C.bold] : C.dim,
-          (active ? "  ● " : "  ○ ") + p.name,
+          actualIndex === state.projectSel
+            ? [C.cyan, C.bold]
+            : active
+              ? [C.green, C.bold]
+              : C.dim,
+          (actualIndex === state.projectSel ? "  ▸ " : active ? "  ● " : "  ○ ") +
+            p.name,
         ],
-        [C.dim, "  " + (p.path || "")],
+        [C.dim, "  " + (p.path || "") + (defaultProject ? "  [default]" : "") + (missing ? "  [missing]" : "")],
       ]),
     );
     lines.push("");
   }
   lines.push(
-    truncateAssemble(w, [[C.dim, "  /project <id|name>   set active"]]),
+    truncateAssemble(w, [[C.dim, "  W/S select · Enter active + default · Esc back · Ctrl+C exit"]]),
   );
   lines.push(
-    truncateAssemble(w, [[C.dim, "  /connect <path>      add project"]]),
+    truncateAssemble(w, [[C.dim, "  /project <id|name>   type a project name or id"]]),
+  );
+  lines.push(
+    truncateAssemble(w, [[C.dim, "  /rename-project <id|name> <new name> · /remove-project <id|name>"]]),
   );
   return lines;
 }
@@ -973,15 +1091,25 @@ function helpBody(w, h) {
   add("/new", "start a fresh session");
   add("/open <id>", "attach to a session");
   add("/retry [id]", "re-run a task");
+  add("/resume", "open the latest experiment");
+  add("/queue", "show queued tasks");
+  add("/history", "show previous tasks");
   add("/list", "recent experiments");
+  add("/filter <status|all>", "filter experiments");
+  add("/sort <newest|oldest|status>", "sort experiments");
   add("/cancel [id]", "cancel running task");
   add("/delete <id>", "delete an experiment");
   add("/connect [path]", "connect a folder");
   add("/projects", "list projects");
-  add("/project <name>", "set active project");
+  add("/project <name>", "set active + default project");
+  add("/rename-project <id|name> <name>", "rename a project");
+  add("/remove-project <id|name>", "remove a project");
+  add("/trust <1|2|3>", "change autonomy level");
+  add("/check", "show active project, trust and task status");
   add("/skills", "list skills");
   add("/applyfix", "apply suggested fix");
   add("/rollback", "undo applied fix");
+  add("/undo", "undo the last applied fix");
   rows.push("");
   rows.push(c(C.bold, "  # Skills"));
   rows.push("");
@@ -1000,9 +1128,124 @@ function helpBody(w, h) {
 }
 
                               
+function checkBody(w, h) {
+  const active = state.projects.find((p) => p.id === state.projectId);
+  const defaultProject = state.projects.find(
+    (p) => p.id === state.defaultProjectId,
+  );
+  const trustLabels = {
+    1: "Suggest only",
+    2: "Auto-fix low risk",
+    3: "Full autonomous",
+  };
+  const menuRow = (index, label, value) =>
+    truncateAssemble(w, [
+      [index === state.checkSel ? [C.cyan, C.bold] : C.dim, index === state.checkSel ? "  ▸ " : "    "],
+      [C.bold, label.padEnd(18)],
+      [index === state.checkSel ? C.cyan : C.white, value],
+    ]);
+  const lines = [
+    c(C.bold, "  # Workspace Check"),
+    truncateAssemble(w, [[C.dim, "  " + "─".repeat(Math.max(1, w - 4))]]),
+    "",
+    truncateAssemble(w, [
+      [C.bold, "  Backend       "],
+      [state.backendOk ? C.green : C.red, state.backendOk ? "connected" : "offline"],
+      [C.dim, "  " + API],
+    ]),
+    truncateAssemble(w, [
+      [C.bold, "  Trust level   "],
+      [C.cyan, `${state.trustLevel} · ${trustLabels[state.trustLevel] || "unknown"}`],
+    ]),
+    truncateAssemble(w, [
+      [C.bold, "  Active        "],
+      [active ? C.green : C.dim, active ? active.name : "none"],
+      [C.dim, active?.path ? "  " + active.path : ""],
+    ]),
+    truncateAssemble(w, [
+      [C.bold, "  Default       "],
+      [defaultProject ? C.green : C.dim, defaultProject ? defaultProject.name : "none"],
+      [C.dim, defaultProject?.path ? "  " + defaultProject.path : ""],
+    ]),
+    truncateAssemble(w, [
+      [C.bold, "  Projects      "],
+      [C.white, String(state.projects.length)],
+    ]),
+    truncateAssemble(w, [
+      [C.bold, "  Health        "],
+      [state.projectHealth?.exists === false ? C.red : C.green,
+        state.projectHealth
+          ? state.projectHealth.exists === false
+            ? "missing"
+            : `${state.projectHealth.totalFiles} files · ${state.projectHealth.gitClean ? "git clean" : "git changes"}`
+          : "unavailable"],
+    ]),
+    truncateAssemble(w, [
+      [C.bold, "  Experiment    "],
+      [state.exp ? statusColor(state.exp.status) : C.dim,
+        state.exp ? `#${state.exp.id} · ${state.exp.status}` : "none"],
+    ]),
+    truncateAssemble(w, [
+      [C.bold, "  Build         "],
+      [C.dim, modelInfo(state.exp || {})],
+    ]),
+    "",
+    c(C.bold, "  # Change"),
+    menuRow(0, "Trust level", `${state.trustLevel} · ${trustLabels[state.trustLevel]}`),
+    menuRow(1, "Project", active ? `${active.name} (active)` : "choose project"),
+    menuRow(2, "Refresh", "reload workspace status"),
+    "",
+    truncateAssemble(w, [[C.dim, "  W/S select · Enter open · Esc back · Ctrl+C exit"]]),
+  ];
+  return lines.slice(0, h);
+}
+
+function trustBody(w, h) {
+  const options = [
+    [1, "Suggest only", "No file edits, commands, or git actions."],
+    [2, "Auto-fix low risk", "Safe edits and checks run automatically."],
+    [3, "Full autonomous", "Edits and commands run without routine prompts."],
+  ];
+  const lines = [
+    c(C.bold, "  # Trust Level"),
+    truncateAssemble(w, [[C.dim, "  " + "─".repeat(Math.max(1, w - 4))]]),
+    "",
+  ];
+  for (const [level, label, description] of options) {
+    const selected = level === state.trustSel;
+    lines.push(
+      truncateAssemble(w, [
+        [selected ? [C.cyan, C.bold] : C.dim, selected ? "  ▸ " : "    "],
+        [selected ? C.cyan : C.white, `${level} · ${label}`],
+      ]),
+    );
+    lines.push(truncateAssemble(w, [[C.dim, "      " + description]]));
+    lines.push("");
+  }
+  if (state.pendingTrustLevel === 3) {
+    lines.push(truncateAssemble(w, [[C.yellow, "  Level 3 requires confirmation. Press Y to apply or N to cancel."]]));
+  }
+  lines.push(truncateAssemble(w, [[C.dim, "  W/S select · Enter apply · Esc back · Ctrl+C exit"]]));
+  return lines.slice(0, h);
+}
+    
+function historyBody(w, h) {
+  const lines = [
+    c(C.bold, "  # Task History"),
+    truncateAssemble(w, [[C.dim, "  " + "─".repeat(Math.max(1, w - 4))]]),
+    "",
+  ];
+  if (!state.history.length) lines.push(truncateAssemble(w, [[C.dim, "  No tasks submitted yet."]]));
+  state.history.slice().reverse().forEach((task, index) => {
+    lines.push(truncateAssemble(w, [[C.cyan, `  ${String(index + 1).padStart(2)}  `], [C.white, task]]));
+  });
+  lines.push("", truncateAssemble(w, [[C.dim, "  Esc back · Enter does not resubmit history"]]));
+  return lines.slice(0, h);
+}
+
 function listBody(w, h) {
   const lines = [];
-  lines.push(c(C.bold, "  # Experiments"));
+  lines.push(c(C.bold, `  # Experiments · ${state.experimentFilter} · ${state.experimentSort}`));
   lines.push(
     truncateAssemble(w, [[C.dim, "  " + "─".repeat(Math.max(1, w - 4))]]),
   );
@@ -1015,6 +1258,9 @@ function listBody(w, h) {
     );
     return lines;
   }
+  lines.push(
+    truncateAssemble(w, [[C.dim, "    ID   STATUS         PROJECT          SKILL        AGE   TASK"]]),
+  );
   const maxVisible = Math.max(1, h - 5);
   state.sel = Math.min(Math.max(0, state.sel), state.experiments.length - 1);
   const maxPanelScroll = Math.max(0, state.experiments.length - maxVisible);
@@ -1029,20 +1275,25 @@ function listBody(w, h) {
   );
   visibleExperiments.forEach((e, i) => {
     const index = state.panelScroll + i;
+    const project = state.projects.find((p) => p.id === e.projectId);
+    const skill = String(e.skill || "general").replace(/_/g, " ");
+    const task = String(e.task || "").replace(/\s+/g, " ");
     lines.push(
       truncateAssemble(w, [
         [index === state.sel ? C.cyan : C.dim, index === state.sel ? "▸ " : "  "],
-        [statusColor(e.status), String(e.status).padEnd(13)],
-        [C.cyan, String(e.id).padStart(4)],
-        ["", "  " + String(e.task).slice(0, 46)],
-        [C.dim, "  " + timeAgo(e.createdAt)],
+        [C.cyan, String(e.id).padStart(4).padEnd(7)],
+        [statusColor(e.status), String(e.status).padEnd(15)],
+        [C.white, String(project?.name || "-").slice(0, 16).padEnd(18)],
+        [C.dim, skill.slice(0, 12).padEnd(14)],
+        [C.dim, timeAgo(e.createdAt).padEnd(6)],
+        [C.white, task.slice(0, Math.max(10, w - 78))],
       ]),
     );
   });
   lines.push("");
   lines.push(
     truncateAssemble(w, [
-      [C.dim, "  ↑/↓ to select · Enter to open · /open <id> also works"],
+      [C.dim, "  W/S to select · Enter to open · /filter · /sort · /resume"],
     ]),
   );
   return lines;
@@ -1052,6 +1303,8 @@ function mainBody(w, h) {
   if (state.view === "projects") return projectsBody(w, h);
   if (state.view === "skills") return skillsBody(w, h);
   if (state.view === "help") return helpBody(w, h);
+  if (state.view === "check") return checkBody(w, h);
+    if (state.view === "history") return historyBody(w, h);
   if (state.view === "list") return listBody(w, h);
   if (state.backendOk === false && !state.exp) return errorBody(w, h);
   return chatBody(w, h);
@@ -1187,7 +1440,27 @@ function composerRows(cols) {
     " ".repeat(Math.max(1, fill - 1 - text.length)) +
     "│";
   rows.push(line(inputRow));
-  rows.push(line("│ " + " ".repeat(fill - 2) + " │"));
+  const expStatus = state.exp?.status;
+  const status =
+    state.loading || expStatus === "running"
+      ? { label: `${SPIN[Math.floor(Date.now() / 120) % SPIN.length]} WORKING`, color: C.yellow }
+      : expStatus === "needs_approval"
+        ? { label: "! APPROVAL NEEDED", color: C.yellow }
+        : expStatus === "failed"
+          ? { label: "× FAILED · retry available", color: C.red }
+          : expStatus === "cancelled"
+            ? { label: "■ CANCELLED", color: C.yellow }
+            : expStatus === "completed"
+              ? { label: "✓ DONE · reply to continue", color: C.green }
+              : { label: "● READY", color: C.green };
+  rows.push(
+    line(
+      "│ " +
+        " ".repeat(Math.max(1, fill - 1 - status.label.length)) +
+        c(status.color, status.label) +
+        "│",
+    ),
+  );
   const modelLine = state.exp
     ? modelInfo(state.exp)
     : "Build · DeepSeek V4 Flash Free · OpenCode Zen · max";
@@ -1297,13 +1570,18 @@ function updateSlash() {
 async function submitTask(raw) {
   const task = String(raw || "").trim();
   if (!task) return;
+  state.follow = true;
+  state.scroll = 0;
   if (task.startsWith("/")) {
     await runCommand(task);
     return;
   }
   if (state.exp) {
     if (["running", "needs_approval"].includes(state.exp.status)) {
-      state.status = "Hermes is still working — wait for the current response.";
+      state.taskQueue.push(task);
+      state.history.push(task);
+      if (state.history.length > 100) state.history.shift();
+      state.status = `Queued task ${state.taskQueue.length}: ${task}`;
       return;
     }
     state.loading = true;
@@ -1370,8 +1648,29 @@ async function submitTask(raw) {
   }
 }
 
+async function drainTaskQueue() {
+  if (!state.taskQueue.length || state.loading) return;
+  const next = state.taskQueue.shift();
+  state.exp = null;
+  state.currentConversationId = null;
+  await submitTask(next);
+}
+
 async function replyExp(id, message) {
   try {
+    const existingMessages = messagesOf(state.exp || {});
+    state.exp = {
+      ...(state.exp || {}),
+      id,
+      status: "running",
+      messages: [
+        ...existingMessages,
+        { role: "user", content: message, createdAt: Date.now() },
+      ],
+    };
+    state.follow = true;
+    state.scroll = 0;
+    renderFrame();
     await api(`/api/experiments/${id}/reply`, {
       method: "POST",
       body: JSON.stringify({ message }),
@@ -1452,6 +1751,53 @@ async function runCommand(line) {
         }
         await openExp(arg);
         break;
+      case "/resume": {
+        await loadExperiments();
+        const latest = state.experiments.find((experiment) =>
+          state.projectId ? experiment.projectId === state.projectId : true,
+        );
+        if (!latest) {
+          state.status = "No experiment available to resume.";
+          break;
+        }
+        await openExp(latest.id);
+        break;
+      }
+      case "/queue":
+        state.status = state.taskQueue.length
+          ? `${state.taskQueue.length} task(s) queued.`
+          : "No tasks queued.";
+        break;
+      case "/history":
+        state.view = "history";
+        break;
+      case "/filter": {
+        const filter = arg.toLowerCase() || "all";
+        const valid = ["all", "running", "completed", "failed", "cancelled", "needs_approval"];
+        if (!valid.includes(filter)) {
+          state.status = "Usage: /filter <all|running|completed|failed|cancelled|needs_approval>";
+          break;
+        }
+        state.experimentFilter = filter;
+        state.sel = 0;
+        await loadExperiments();
+        state.view = "list";
+        state.status = `Experiment filter: ${filter}`;
+        break;
+      }
+      case "/sort": {
+        const sort = arg.toLowerCase() || "newest";
+        if (!["newest", "oldest", "status"].includes(sort)) {
+          state.status = "Usage: /sort <newest|oldest|status>";
+          break;
+        }
+        state.experimentSort = sort;
+        state.sel = 0;
+        await loadExperiments();
+        state.view = "list";
+        state.status = `Experiment sort: ${sort}`;
+        break;
+      }
       case "/retry":
         await retryExp(arg || state.exp?.id || null);
         break;
@@ -1491,7 +1837,12 @@ async function runCommand(line) {
         const ex = state.projects.find((p) => path.normalize(p.path) === cp);
         if (ex) {
           state.projectId = ex.id;
-          state.status = `Active: ${ex.name}`;
+          await api("/api/settings", {
+            method: "PUT",
+            body: JSON.stringify({ defaultProjectId: ex.id }),
+          });
+          state.defaultProjectId = ex.id;
+          state.status = `Active + default: ${ex.name}`;
           break;
         }
         const np = await api("/api/projects", {
@@ -1503,8 +1854,13 @@ async function runCommand(line) {
           break;
         }
         state.projectId = np.id;
+        await api("/api/settings", {
+          method: "PUT",
+          body: JSON.stringify({ defaultProjectId: np.id }),
+        });
+        state.defaultProjectId = np.id;
         await loadProjects();
-        state.status = `Connected: ${np.name}`;
+        state.status = `Connected + default: ${np.name}`;
         try {
           const s = await api("/api/settings");
           if (s.trustLevel < 2)
@@ -1533,7 +1889,70 @@ async function runCommand(line) {
           break;
         }
         state.projectId = p.id;
-        state.status = `Active: ${p.name}`;
+        await api("/api/settings", {
+          method: "PUT",
+          body: JSON.stringify({ defaultProjectId: p.id }),
+        });
+        state.defaultProjectId = p.id;
+        state.status = `Active + default: ${p.name}`;
+        break;
+      }
+      case "/rename-project": {
+        const parts = arg.split(/\s+/);
+        const key = parts.shift();
+        const name = parts.join(" ").trim();
+        if (!key || !name) {
+          state.status = "Usage: /rename-project <id|name> <new name>";
+          break;
+        }
+        await loadProjects();
+        const p = state.projects.find(
+          (project) => project.id === key || project.name.toLowerCase() === key.toLowerCase(),
+        );
+        if (!p) {
+          state.status = `No project matches: "${key}"`;
+          break;
+        }
+        const updated = await api(`/api/projects/${p.id}`, {
+          method: "PUT",
+          body: JSON.stringify({ name }),
+        });
+        await loadProjects();
+        state.status = `Renamed project: ${updated.name}`;
+        break;
+      }
+      case "/remove-project": {
+        if (!arg) {
+          state.status = "Usage: /remove-project <id|name>";
+          break;
+        }
+        await loadProjects();
+        const p = state.projects.find(
+          (project) => project.id === arg || project.name.toLowerCase() === arg.toLowerCase(),
+        );
+        if (!p) {
+          state.status = `No project matches: "${arg}"`;
+          break;
+        }
+        await api(`/api/projects/${p.id}`, { method: "DELETE" });
+        if (state.projectId === p.id) state.projectId = null;
+        if (state.defaultProjectId === p.id) state.defaultProjectId = null;
+        await loadProjects();
+        state.status = `Removed project: ${p.name}`;
+        break;
+      }
+      case "/trust": {
+        const level = Number(arg);
+        if (![1, 2, 3].includes(level)) {
+          state.status = "Usage: /trust <1|2|3>";
+          break;
+        }
+        if (level === 3 && state.trustLevel !== 3) {
+          state.pendingTrustLevel = 3;
+          state.status = "Level 3 enables autonomous edits and commands. Press Y to confirm or N to cancel.";
+          break;
+        }
+        await applyTrustLevel(level);
         break;
       }
       case "/skills":
@@ -1542,6 +1961,12 @@ async function runCommand(line) {
         break;
       case "/help":
         state.view = "help";
+        break;
+      case "/check":
+        await Promise.all([loadProjects(), loadSettings()]);
+        await loadProjectHealth();
+        state.view = "check";
+        state.status = "Workspace status refreshed.";
         break;
       case "/applyfix":
         if (!state.exp) {
@@ -1554,6 +1979,7 @@ async function runCommand(line) {
         state.status = "Fix applied — /rollback to undo.";
         break;
       case "/rollback":
+      case "/undo":
         if (!state.exp) {
           state.status = "No experiment open.";
           break;
@@ -1635,7 +2061,31 @@ async function handleKey(k) {
     }
     return;
   }
+  if (state.pendingTrustLevel === 3 && !state.input) {
+    if (k === "y") {
+      await applyTrustLevel(3);
+      return;
+    }
+    if (k === "n" || k === "escape") {
+      state.pendingTrustLevel = null;
+      state.status = "Trust level change cancelled.";
+      return;
+    }
+  }
   if (k === "escape") {
+    if (state.view === "trust") {
+      state.view = "check";
+      return;
+    }
+    if (state.view === "check") {
+      state.view = "chat";
+      return;
+    }
+    if (state.view !== "chat") {
+      state.view = "chat";
+      state.panelOpen = false;
+      return;
+    }
     if (state.panelOpen) {
       state.panelOpen = false;
       return;
@@ -1649,6 +2099,52 @@ async function handleKey(k) {
     state.input = "";
     state.histIndex = -1;
     return;
+  }
+  if (!state.input && state.view === "check") {
+    if (k === "up" || k === "down" || k === "w" || k === "s") {
+      state.checkSel =
+        (state.checkSel + (k === "up" || k === "w" ? -1 : 1) + 3) % 3;
+      return;
+    }
+    if (k === "enter") {
+      if (state.checkSel === 0) {
+        state.trustSel = state.trustLevel;
+        state.view = "trust";
+      } else if (state.checkSel === 1) {
+        state.view = "projects";
+        state.projectSel = 0;
+        state.projectScroll = 0;
+      } else {
+        await runCommand("/check");
+      }
+      return;
+    }
+    if (k === "p") {
+      state.view = "projects";
+      state.projectSel = 0;
+      state.projectScroll = 0;
+      return;
+    }
+    if (["1", "2", "3"].includes(k)) {
+      await runCommand(`/trust ${k}`);
+      return;
+    }
+  }
+  if (!state.input && state.view === "trust") {
+    if (k === "up" || k === "down" || k === "w" || k === "s") {
+      state.trustSel =
+        ((state.trustSel - 1 + (k === "up" || k === "w" ? -1 : 1) + 3) % 3) + 1;
+      return;
+    }
+    if (k === "enter") {
+      await runCommand(`/trust ${state.trustSel}`);
+      state.view = "check";
+      return;
+    }
+    if (["1", "2", "3"].includes(k)) {
+      state.trustSel = Number(k);
+      return;
+    }
   }
   if (!state.input && ["1", "2", "3", "4", "5"].includes(k)) {
     if (state.panelOpen) {
@@ -1691,12 +2187,27 @@ async function handleKey(k) {
     return;
   }
   if (k === "enter") {
+    if (state.view === "trust" && !state.input) {
+      await runCommand(`/trust ${state.trustSel}`);
+      if (!state.pendingTrustLevel) state.view = "check";
+      return;
+    }
+    if (state.view === "check" && !state.input) {
+      state.view = "trust";
+      state.trustSel = state.trustLevel;
+      return;
+    }
     if (state.panelOpen && state.panelView === "list" && !state.input) {
       const selected = state.experiments[state.sel];
       if (selected) {
         state.panelOpen = false;
         await openExp(selected.id);
       }
+      return;
+    }
+    if (state.panelOpen && state.panelView === "projects" && !state.input) {
+      const selected = state.projects[state.projectSel];
+      if (selected) await chooseProject(selected);
       return;
     }
     const text = state.input;
@@ -1716,25 +2227,40 @@ async function handleKey(k) {
     } else if (state.view === "list") {
       const e = state.experiments[state.sel];
       if (e) await openExp(e.id);
+    } else if (state.view === "projects") {
+      const project = state.projects[state.projectSel];
+      if (project) await chooseProject(project);
     }
     return;
   }
-  if ((k === "up" || k === "down") && !state.input) {
+  if ((k === "up" || k === "down" || k === "w" || k === "s") && !state.input) {
     if (state.panelOpen) {
       if (state.panelView === "list") {
         const n = state.experiments.length;
-        if (n) state.sel = (state.sel + (k === "up" ? -1 : 1) + n) % n;
+        if (n) state.sel = (state.sel + (k === "up" || k === "w" ? -1 : 1) + n) % n;
+      } else if (state.panelView === "projects") {
+        const n = state.projects.length;
+        if (n)
+          state.projectSel =
+            (state.projectSel + (k === "up" || k === "w" ? -1 : 1) + n) % n;
       }
       return;
     }
     if (state.view === "list") {
       const n = state.experiments.length;
-      if (n) state.sel = (state.sel + (k === "up" ? -1 : 1) + n) % n;
+      if (n) state.sel = (state.sel + (k === "up" || k === "w" ? -1 : 1) + n) % n;
+      return;
+    }
+    if (state.view === "projects") {
+      const n = state.projects.length;
+      if (n)
+        state.projectSel =
+          (state.projectSel + (k === "up" || k === "w" ? -1 : 1) + n) % n;
       return;
     }
     if (state.view === "chat" && state.exp) {
       state.follow = false;
-      state.scroll = Math.max(0, (state.scroll || 0) + (k === "up" ? -3 : 3));
+      state.scroll = Math.max(0, (state.scroll || 0) + (k === "up" || k === "w" ? -3 : 3));
     }
     return;
   }
@@ -1805,6 +2331,7 @@ async function watchExp(id) {
       if (["completed", "failed", "cancelled"].includes(exp.status)) {
         await loadExperiments();
         watching.delete(id);
+        await drainTaskQueue();
         break;
       }
     }
@@ -1847,7 +2374,8 @@ export async function runTui() {
     loadSkills(),
     loadSettings(),
   ]);
-  state.status = state.backendOk ? "" : state.backendMsg;
+  detectProjectFromCwd();
+  if (!state.backendOk) state.status = state.backendMsg;
   renderFrame();
   stdout.on("resize", () => renderFrame());
   setInterval(() => {

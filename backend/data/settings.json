@@ -1,3 +1,4 @@
 {
-  "trustLevel": 2
+  "trustLevel": 3,
+  "defaultProjectId": "54054"
 }

@@ -279,7 +279,10 @@ const TRUST_LEVELS = {
 
 async function readSettings() {
   const s = await readJson(SETTINGS_FILE, {});
-  return { trustLevel: [1, 2, 3].includes(s.trustLevel) ? s.trustLevel : 1 };
+  return {
+    trustLevel: [1, 2, 3].includes(s.trustLevel) ? s.trustLevel : 1,
+    defaultProjectId: typeof s.defaultProjectId === "string" ? s.defaultProjectId : null,
+  };
 }
 
 async function writeSettings(settings) {
@@ -291,9 +294,14 @@ app.get("/api/settings", async (req, res) => {
 });
 
 app.put("/api/settings", async (req, res) => {
+  const current = await readSettings();
   const trustLevel = [1, 2, 3].includes(Number(req.body.trustLevel)) ? Number(req.body.trustLevel) : 1;
-  await writeSettings({ trustLevel });
-  res.json({ trustLevel });
+  const defaultProjectId =
+    typeof req.body.defaultProjectId === "string"
+      ? req.body.defaultProjectId
+      : current.defaultProjectId;
+  await writeSettings({ trustLevel, defaultProjectId });
+  res.json({ trustLevel, defaultProjectId });
 });
 
                                                               
@@ -678,6 +686,7 @@ async function loadMemoryForProject(projectId, task = "", currentId = null) {
 }
 
 async function loadConversationMemory(task, projectId = null, currentId = null) {
+  if (isContinuationTask(task)) return null;
   const experiments = await readExperiments();
   const tokens = String(task || "")
     .toLowerCase()
@@ -717,10 +726,18 @@ async function loadConversationMemory(task, projectId = null, currentId = null) 
   return `Conversation memory from past Hermes sessions. Use this when the user refers to older work:\n${blocks.join("\n\n")}`;
 }
 
+function isContinuationTask(task) {
+  return /^(?:continue|go on|keep going|proceed|carry on|ituloy|sige|tuloy)\s*[.!?]*$/i.test(
+    String(task || "").trim(),
+  );
+}
+
 async function recallPreviousConversation(task, currentId, previousConversationId = null, intent = null) {
+  if (isContinuationTask(task)) return null;
                                                                                  
   const historyAction = intent?.action === "search_conversation_history" || intent?.action === "get_previous_conversation";
-  if (!historyAction) {
+  const explicitlyRequestsHistory = /\b(previous|last time|earlier|before|remember|conversation|session|history|what did i ask|what we discussed)\b|(?:ano|anong).*(?:tinanong|pinag-usapan|sinabi)|(?:naalala|nakaraan)/i.test(String(task || ""));
+  if (!historyAction || !explicitlyRequestsHistory) {
     return null;
   }
   const experiments = await readExperiments();
@@ -1312,6 +1329,7 @@ function parseRouterAction(content) {
 }
 
 async function routeUserIntent(message) {
+  if (isContinuationTask(message)) return { action: "normal_ai" };
   try {
     const result = await callAI([
       {
@@ -1394,6 +1412,9 @@ function assessRisk(tool, args) {
   }
   if (tool === "execute_command") {
     const c = String(args.command || "");
+    if (/\b(?:powershell|pwsh)(?:\.exe)?\b/i.test(c)) {
+      return { level: "high", reason: "PowerShell commands always require explicit approval before they run." };
+    }
     if (HIGH_RISK_CMD.test(c)) return { level: "high", reason: "Command looks destructive, persistent, or network-touching." };
     if (LOW_RISK_CMD.test(c)) return { level: "low", reason: "Read-only check or test/build command." };
     return { level: "medium", reason: "Command may change project state." };
@@ -1411,6 +1432,8 @@ function gatedToolDecision(tool, args, trustLevel, allowed) {
   if (tool !== "modify_file" && tool !== "execute_command" && tool !== "git") {
     return { action: "run" };
   }
+  const isPowerShell = tool === "execute_command" && /\b(?:powershell|pwsh)(?:\.exe)?\b/i.test(String(args.command || ""));
+  if (isPowerShell) return { action: "ask", risk: assessRisk(tool, args) };
   if (allowed.includes(tool)) return { action: "run" };
   if (trustLevel === 1) {
     return {
@@ -1794,7 +1817,7 @@ async function executeTool(name, args, ctx) {
       const p = String(args.path || "").trim();
       const from = String(args.from ?? "");
       const to = String(args.to ?? "");
-      if (!p || !from) throw new Error('modify_file requires "path", "from" and "to"');
+      if (!p || !from) throw new Error('modify_file requires {"path":"...", "from":"exact existing text", "to":"replacement text"}; no file was changed.');
       if (!project) throw new Error("No project attached — attach a project first.");
       const file = await readProjectFile(project, p);
       const occurrences = file.content.split(from).length - 1;
@@ -1903,7 +1926,18 @@ async function agentLoopStep(expId, thread, projectId, trustLevel, allowed, tool
     for (const r of requests) {
       const decision = gatedToolDecision(r.name, r.args, trustLevel, allowed);
       if (decision.action === "ask") {
-        pause = { approvalId: makeId(), tool: r.name, args: r.args, risk: decision.risk };
+        pause = {
+          approvalId: makeId(),
+          tool: r.name,
+          args: r.args,
+          risk: decision.risk,
+          explanation:
+            r.name === "execute_command"
+              ? `Run this command in the attached project folder: ${String(r.args.command || "(missing command)")}`
+              : r.name === "modify_file"
+                ? `Replace one exact text block in ${String(r.args.path || "(missing path)")}.`
+                : `Perform ${r.name.replace(/_/g, " ")} with the supplied arguments.`,
+        };
         break;
       }
       if (decision.action === "block") {
@@ -2068,7 +2102,13 @@ async function runBridgedExperiment(expId, task, projectId, context, memoryText,
 
   let verify = null;
   if (bridge.verifyCommand) {
-    if (trustLevel >= 2) {
+    const verifyIsPowerShell = /\b(?:powershell|pwsh)(?:\.exe)?\b/i.test(bridge.verifyCommand);
+    if (verifyIsPowerShell) {
+      verify = {
+        command: bridge.verifyCommand,
+        skipped: "PowerShell verification requires explicit interactive approval and was not run automatically.",
+      };
+    } else if (trustLevel >= 2) {
       const res = await runCommand(bridge.verifyCommand, project.path);
       verify = {
         command: bridge.verifyCommand,
@@ -2816,9 +2856,27 @@ app.post("/api/projects", async (req, res) => {
   res.json(project);
 });
 
+app.put("/api/projects/:id", async (req, res) => {
+  const name = String(req.body.name || "").trim();
+  if (!name) return res.status(400).json({ error: "Project name is required" });
+  const projects = await readJson(PROJECTS_FILE, []);
+  const project = projects.find((item) => item.id === req.params.id);
+  if (!project) return res.status(404).json({ error: "Project not found" });
+  if (projects.some((item) => item.id !== project.id && item.name.toLowerCase() === name.toLowerCase())) {
+    return res.status(409).json({ error: "A project with that name already exists" });
+  }
+  project.name = name;
+  await writeJson(PROJECTS_FILE, projects);
+  res.json(project);
+});
+
 app.delete("/api/projects/:id", async (req, res) => {
   const projects = await readJson(PROJECTS_FILE, []);
   await writeJson(PROJECTS_FILE, projects.filter((p) => p.id !== req.params.id));
+  const settings = await readSettings();
+  if (settings.defaultProjectId === req.params.id) {
+    await writeSettings({ ...settings, defaultProjectId: null });
+  }
   res.json({ ok: true });
 });
 
@@ -2830,6 +2888,28 @@ app.get("/api/projects/:id/scan", async (req, res) => {
   project.stats = scan.stats;
   await writeJson(PROJECTS_FILE, projects);
   res.json({ stats: scan.stats, totalFiles: scan.totalFiles });
+});
+
+app.get("/api/projects/:id/health", async (req, res) => {
+  const projects = await readJson(PROJECTS_FILE, []);
+  const project = projects.find((item) => item.id === req.params.id);
+  if (!project) return res.status(404).json({ error: "Project not found" });
+  try {
+    const stat = await fs.stat(project.path);
+    if (!stat.isDirectory()) return res.json({ exists: false, path: project.path });
+    const scan = await scanProject(project.path);
+    const git = await runCommand("git status --short", project.path);
+    res.json({
+      exists: true,
+      path: project.path,
+      totalFiles: scan.totalFiles,
+      stats: scan.stats,
+      gitClean: git.exitCode === 0 && !git.stdout.trim(),
+      gitAvailable: git.exitCode === 0,
+    });
+  } catch (err) {
+    res.status(500).json({ error: `Could not inspect project health: ${err.message}` });
+  }
 });
 
 app.get("/api/projects/:id/files", async (req, res) => {
@@ -3049,6 +3129,18 @@ app.post("/api/experiments/:id/apply-fix", async (req, res) => {
   const updatedContent = crlf
     ? normalized.replace(patch.from, () => patch.to).replace(/\n/g, "\r\n")
     : normalized.replace(patch.from, () => patch.to);
+  if (req.query.preview === "true") {
+    return res.json({
+      id: exp.id,
+      previewFix: {
+        path: path.relative(project.path, abs) || relPath,
+        original: content,
+        replaced: patch.from,
+        replacement: patch.to,
+        updated: updatedContent,
+      },
+    });
+  }
   try {
     await fs.writeFile(abs, updatedContent, "utf-8");
   } catch (err) {

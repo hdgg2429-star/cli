@@ -107,6 +107,16 @@ export async function applyFix(id) {
   );
 }
 
+export async function previewFix(id) {
+  return handle(
+    await fetch(`${API_URL}/api/experiments/${id}/apply-fix?preview=true`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    })
+  );
+}
+
 export async function getMemory() {
   return handle(await fetch(`${API_URL}/api/memory`));
 }
