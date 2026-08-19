@@ -1,0 +1,7 @@
+{
+  "enabled": true,
+  "baseUrl": "http://127.0.0.1:8642/v1",
+  "apiKey": "c4c28efb24973bab",
+  "verifyCommand": "",
+  "timeoutMs": 300000
+}

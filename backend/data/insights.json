@@ -1,0 +1,32 @@
+{
+  "experiments": [
+    {
+      "id": "test123",
+      "skill": "debugging",
+      "task": "debug my login button",
+      "insightCount": 6,
+      "timestamp": 1787135052686
+    },
+    {
+      "id": "19386",
+      "task": "hi",
+      "insightCount": 1,
+      "timestamp": 1787153036613
+    },
+    {
+      "id": "61834",
+      "task": "Create a landing page using html and css",
+      "insightCount": 3,
+      "themes": [
+        "tool"
+      ],
+      "timestamp": 1787157532434
+    }
+  ],
+  "patterns": {
+    "debugging": 1
+  },
+  "themeFrequency": {
+    "tool": 1
+  }
+}
