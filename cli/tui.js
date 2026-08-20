@@ -1,9 +1,3 @@
-                   
-                                                                           
-                                                                           
-                                                                         
-                                                                         
-
 import { stdin, stdout, exit } from "node:process";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -19,8 +13,6 @@ const API = process.env.HERMES_API || "http://localhost:4000";
 const POLL_MS = 800;
 const BACKEND_STARTUP_TIMEOUT_MS = 30 * 1000;
 
-                                                                           
-                                                                           
 const C = {
   reset: "\x1b[0m",
   bold: "\x1b[1m",
@@ -84,8 +76,16 @@ const SLASH_COMMANDS = [
   { name: "connect", desc: "connect a folder", insert: "/connect " },
   { name: "projects", desc: "list projects", insert: "/projects" },
   { name: "project", desc: "set active project", insert: "/project " },
-  { name: "rename-project", desc: "rename a project", insert: "/rename-project " },
-  { name: "remove-project", desc: "remove a project", insert: "/remove-project " },
+  {
+    name: "rename-project",
+    desc: "rename a project",
+    insert: "/rename-project ",
+  },
+  {
+    name: "remove-project",
+    desc: "remove a project",
+    insert: "/remove-project ",
+  },
   { name: "trust", desc: "change trust level", insert: "/trust " },
   { name: "check", desc: "show workspace status", insert: "/check" },
   { name: "applyfix", desc: "apply suggested fix", insert: "/applyfix" },
@@ -205,8 +205,6 @@ function modelInfo(exp, sep = " · ") {
         : "suggest";
   return `Build${sep}${model}${sep}${skill}${sep}${trust}`;
 }
-
-                                                             
 
 const ANSI_ESCAPE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
 const ANSI_TOKEN = /^\x1b\[[0-?]*[ -/]*[@-~]$/;
@@ -334,8 +332,6 @@ function panelTabs(w) {
   return truncateAssemble(w, parts);
 }
 
-                                                             
-
 function parseKeys(buf) {
   const s = buf.toString("utf8");
   const keys = [];
@@ -372,8 +368,6 @@ function parseKeys(buf) {
   }
   return keys;
 }
-
-                                                             
 
 async function isBackendRunning() {
   try {
@@ -429,7 +423,8 @@ async function loadExperiments() {
   );
   state.experiments = [...filtered].sort((a, b) => {
     if (state.experimentSort === "oldest") return a.createdAt - b.createdAt;
-    if (state.experimentSort === "status") return String(a.status).localeCompare(String(b.status));
+    if (state.experimentSort === "status")
+      return String(a.status).localeCompare(String(b.status));
     return b.createdAt - a.createdAt;
   });
   state.sel = Math.min(state.sel, Math.max(0, state.experiments.length - 1));
@@ -438,7 +433,8 @@ async function loadProjects() {
   const ps = await api("/api/projects").catch(() => []);
   state.projects = ps;
   if (!ps.some((p) => p.id === state.projectId)) state.projectId = null;
-  if (!ps.some((p) => p.id === state.defaultProjectId)) state.defaultProjectId = null;
+  if (!ps.some((p) => p.id === state.defaultProjectId))
+    state.defaultProjectId = null;
   const preferred = state.projectId || state.defaultProjectId;
   const preferredIndex = ps.findIndex((p) => p.id === preferred);
   state.projectSel = Math.min(
@@ -455,7 +451,9 @@ async function loadProjectHealth() {
     state.projectHealth = null;
     return;
   }
-  state.projectHealth = await api(`/api/projects/${state.projectId}/health`).catch(() => null);
+  state.projectHealth = await api(
+    `/api/projects/${state.projectId}/health`,
+  ).catch(() => null);
 }
 async function loadSettings() {
   try {
@@ -474,12 +472,22 @@ function detectProjectFromCwd() {
       project,
       relative: path.relative(path.resolve(project.path), cwd),
     }))
-    .filter(({ relative }) => relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative)))
-    .sort((a, b) => path.resolve(b.project.path).length - path.resolve(a.project.path).length);
+    .filter(
+      ({ relative }) =>
+        relative === "" ||
+        (!relative.startsWith("..") && !path.isAbsolute(relative)),
+    )
+    .sort(
+      (a, b) =>
+        path.resolve(b.project.path).length -
+        path.resolve(a.project.path).length,
+    );
   const match = matches[0]?.project;
   if (!match) return;
   state.projectId = match.id;
-  state.projectSel = state.projects.findIndex((project) => project.id === match.id);
+  state.projectSel = state.projects.findIndex(
+    (project) => project.id === match.id,
+  );
   state.status = `Auto-detected project: ${match.name}`;
 }
 
@@ -492,7 +500,12 @@ async function chooseProject(project, mode = "both") {
     });
     state.defaultProjectId = project.id;
   }
-  const label = mode === "default" ? "Default" : mode === "active" ? "Active" : "Active + default";
+  const label =
+    mode === "default"
+      ? "Default"
+      : mode === "active"
+        ? "Active"
+        : "Active + default";
   state.status = `${label}: ${project.name}`;
 }
 
@@ -511,8 +524,6 @@ async function applyTrustLevel(level) {
   };
   state.status = `Trust level ${level}: ${labels[level]}`;
 }
-
-                                                             
 
 function messagesOf(exp) {
   if (exp.messages?.length) return exp.messages;
@@ -630,12 +641,12 @@ function skillBlock(s, w, lines) {
   lines.push("");
 }
 
-                                                              
-
 function renderToolLog(calls, exp, w, body) {
   const hidden = Math.max(0, calls.length - 12);
   if (hidden) {
-    body.push(truncateAssemble(w, [[C.dim, `  … ${hidden} earlier tool calls hidden`]]));
+    body.push(
+      truncateAssemble(w, [[C.dim, `  … ${hidden} earlier tool calls hidden`]]),
+    );
   }
   calls.slice(-12).forEach((t) => {
     const e = toolEntry(t.name, t.args);
@@ -645,11 +656,19 @@ function renderToolLog(calls, exp, w, body) {
         : "Command";
       body.push(
         truncateAssemble(w, [
-          [[t.error ? C.red : C.cyan, C.bold], `  ${t.error ? "!" : "→"} ${label}`],
+          [
+            [t.error ? C.red : C.cyan, C.bold],
+            `  ${t.error ? "!" : "→"} ${label}`,
+          ],
           [C.dim, `  ${String(e.text).replace(/\s+/g, " ")}`],
         ]),
       );
-      if (t.error) body.push(truncateAssemble(w, [[C.red, `    ${String(t.error).slice(0, Math.max(20, w - 8))}`]]));
+      if (t.error)
+        body.push(
+          truncateAssemble(w, [
+            [C.red, `    ${String(t.error).slice(0, Math.max(20, w - 8))}`],
+          ]),
+        );
     } else {
       body.push(
         truncateAssemble(w, [
@@ -775,7 +794,6 @@ function findingsBlock(exp, w, body) {
   }
 }
 
-                                             
 function questionsBlock(q, w, body) {
   const options = [
     "Explain + feasibility check (Recommended)",
@@ -813,19 +831,22 @@ function questionsBlock(q, w, body) {
   body.push(truncateAssemble(w, [[C.dim, "  Press 1, 2 or 3 to choose"]]));
 }
 
-                              
 function approvalBlock(exp, w, body) {
   const p = exp.agent?.pending;
   if (!p) return;
   const risk = p.risk?.level || "medium";
   const riskColor =
     risk === "high" ? C.red : risk === "low" ? C.green : C.yellow;
-  const command = p.tool === "execute_command" ? String(p.args?.command || "") : "";
+  const command =
+    p.tool === "execute_command" ? String(p.args?.command || "") : "";
   const rows = [
     { s: [[C.bold, C.white]], t: "APPROVAL NEEDED" },
     { s: [C.gray], t: `Action: ${(p.tool || "").replace(/_/g, " ")}` },
     ...(command ? [{ s: [C.white], t: `Command: ${command}` }] : []),
-    { s: [C.white], t: `What happens: ${command ? "Runs in the attached project folder." : p.explanation || "Review the requested action before allowing it."}` },
+    {
+      s: [C.white],
+      t: `What happens: ${command ? "Runs in the attached project folder." : p.explanation || "Review the requested action before allowing it."}`,
+    },
     { s: [riskColor, C.bold], t: `Risk: ${String(risk).toUpperCase()}` },
     { s: [C.gray], t: `Reason: ${p.risk?.reason || ""}` },
     { s: [C.gray], t: "[a] Allow once      [t] Allow this task      [d] Deny" },
@@ -855,7 +876,7 @@ function approvalBlock(exp, w, body) {
 function chatBody(w, h) {
   const exp = state.exp;
   if (!exp) return welcomeBody(w, h);
-                                                                        
+
   const body = [];
   if (state.backendOk === false) {
     body.push(
@@ -864,7 +885,7 @@ function chatBody(w, h) {
       ]),
     );
   }
-                                                                         
+
   for (const he of state.chatHistory) {
     body.push("");
     for (const m of messagesOf(he)) renderMessage(m, w, body);
@@ -880,7 +901,7 @@ function chatBody(w, h) {
     }
   }
   if (state.chatHistory.length) body.push("");
-                              
+
   for (const m of messagesOf(exp)) renderMessage(m, w, body);
   if (exp.status === "running") {
     body.push(
@@ -951,9 +972,7 @@ function chatBody(w, h) {
   return body.slice(start, start + h);
 }
 
-                                        
 function welcomeBody(w, h) {
-                                                                    
   if (state.chatHistory.length) return chatBody(w, h);
   const lines = [];
   const proj = state.projects.find((p) => p.id === state.projectId);
@@ -966,7 +985,6 @@ function welcomeBody(w, h) {
   return lines;
 }
 
-                           
 function errorBody(w, h) {
   const lines = [];
   lines.push(truncateAssemble(w, [[[C.red, C.bold], "  × Request failed"]]));
@@ -985,7 +1003,6 @@ function errorBody(w, h) {
   return lines;
 }
 
-                             
 function projectsBody(w, h) {
   const lines = [];
   lines.push(c(C.bold, "  # Projects"));
@@ -1007,7 +1024,8 @@ function projectsBody(w, h) {
   );
   const maxScroll = Math.max(0, state.projects.length - maxVisible);
   state.projectScroll = Math.min(Math.max(0, state.projectScroll), maxScroll);
-  if (state.projectSel < state.projectScroll) state.projectScroll = state.projectSel;
+  if (state.projectSel < state.projectScroll)
+    state.projectScroll = state.projectSel;
   if (state.projectSel >= state.projectScroll + maxVisible) {
     state.projectScroll = state.projectSel - maxVisible + 1;
   }
@@ -1026,27 +1044,44 @@ function projectsBody(w, h) {
             : active
               ? [C.green, C.bold]
               : C.dim,
-          (actualIndex === state.projectSel ? "  ▸ " : active ? "  ● " : "  ○ ") +
-            p.name,
+          (actualIndex === state.projectSel
+            ? "  ▸ "
+            : active
+              ? "  ● "
+              : "  ○ ") + p.name,
         ],
-        [C.dim, "  " + (p.path || "") + (defaultProject ? "  [default]" : "") + (missing ? "  [missing]" : "")],
+        [
+          C.dim,
+          "  " +
+            (p.path || "") +
+            (defaultProject ? "  [default]" : "") +
+            (missing ? "  [missing]" : ""),
+        ],
       ]),
     );
     lines.push("");
   }
   lines.push(
-    truncateAssemble(w, [[C.dim, "  W/S select · Enter active + default · Esc back · Ctrl+C exit"]]),
+    truncateAssemble(w, [
+      [C.dim, "  W/S select · Enter active + default · Esc back · Ctrl+C exit"],
+    ]),
   );
   lines.push(
-    truncateAssemble(w, [[C.dim, "  /project <id|name>   type a project name or id"]]),
+    truncateAssemble(w, [
+      [C.dim, "  /project <id|name>   type a project name or id"],
+    ]),
   );
   lines.push(
-    truncateAssemble(w, [[C.dim, "  /rename-project <id|name> <new name> · /remove-project <id|name>"]]),
+    truncateAssemble(w, [
+      [
+        C.dim,
+        "  /rename-project <id|name> <new name> · /remove-project <id|name>",
+      ],
+    ]),
   );
   return lines;
 }
 
-                           
 function skillsBody(w, h) {
   const lines = [];
   lines.push(c(C.bold, "  # Skills"));
@@ -1076,7 +1111,6 @@ function skillsBody(w, h) {
   return lines;
 }
 
-                         
 function helpBody(w, h) {
   const rows = [];
   const add = (cmd, desc) =>
@@ -1127,7 +1161,6 @@ function helpBody(w, h) {
   return rows;
 }
 
-                              
 function checkBody(w, h) {
   const active = state.projects.find((p) => p.id === state.projectId);
   const defaultProject = state.projects.find(
@@ -1140,7 +1173,10 @@ function checkBody(w, h) {
   };
   const menuRow = (index, label, value) =>
     truncateAssemble(w, [
-      [index === state.checkSel ? [C.cyan, C.bold] : C.dim, index === state.checkSel ? "  ▸ " : "    "],
+      [
+        index === state.checkSel ? [C.cyan, C.bold] : C.dim,
+        index === state.checkSel ? "  ▸ " : "    ",
+      ],
       [C.bold, label.padEnd(18)],
       [index === state.checkSel ? C.cyan : C.white, value],
     ]);
@@ -1150,12 +1186,18 @@ function checkBody(w, h) {
     "",
     truncateAssemble(w, [
       [C.bold, "  Backend       "],
-      [state.backendOk ? C.green : C.red, state.backendOk ? "connected" : "offline"],
+      [
+        state.backendOk ? C.green : C.red,
+        state.backendOk ? "connected" : "offline",
+      ],
       [C.dim, "  " + API],
     ]),
     truncateAssemble(w, [
       [C.bold, "  Trust level   "],
-      [C.cyan, `${state.trustLevel} · ${trustLabels[state.trustLevel] || "unknown"}`],
+      [
+        C.cyan,
+        `${state.trustLevel} · ${trustLabels[state.trustLevel] || "unknown"}`,
+      ],
     ]),
     truncateAssemble(w, [
       [C.bold, "  Active        "],
@@ -1164,7 +1206,10 @@ function checkBody(w, h) {
     ]),
     truncateAssemble(w, [
       [C.bold, "  Default       "],
-      [defaultProject ? C.green : C.dim, defaultProject ? defaultProject.name : "none"],
+      [
+        defaultProject ? C.green : C.dim,
+        defaultProject ? defaultProject.name : "none",
+      ],
       [C.dim, defaultProject?.path ? "  " + defaultProject.path : ""],
     ]),
     truncateAssemble(w, [
@@ -1173,17 +1218,21 @@ function checkBody(w, h) {
     ]),
     truncateAssemble(w, [
       [C.bold, "  Health        "],
-      [state.projectHealth?.exists === false ? C.red : C.green,
+      [
+        state.projectHealth?.exists === false ? C.red : C.green,
         state.projectHealth
           ? state.projectHealth.exists === false
             ? "missing"
             : `${state.projectHealth.totalFiles} files · ${state.projectHealth.gitClean ? "git clean" : "git changes"}`
-          : "unavailable"],
+          : "unavailable",
+      ],
     ]),
     truncateAssemble(w, [
       [C.bold, "  Experiment    "],
-      [state.exp ? statusColor(state.exp.status) : C.dim,
-        state.exp ? `#${state.exp.id} · ${state.exp.status}` : "none"],
+      [
+        state.exp ? statusColor(state.exp.status) : C.dim,
+        state.exp ? `#${state.exp.id} · ${state.exp.status}` : "none",
+      ],
     ]),
     truncateAssemble(w, [
       [C.bold, "  Build         "],
@@ -1191,11 +1240,21 @@ function checkBody(w, h) {
     ]),
     "",
     c(C.bold, "  # Change"),
-    menuRow(0, "Trust level", `${state.trustLevel} · ${trustLabels[state.trustLevel]}`),
-    menuRow(1, "Project", active ? `${active.name} (active)` : "choose project"),
+    menuRow(
+      0,
+      "Trust level",
+      `${state.trustLevel} · ${trustLabels[state.trustLevel]}`,
+    ),
+    menuRow(
+      1,
+      "Project",
+      active ? `${active.name} (active)` : "choose project",
+    ),
     menuRow(2, "Refresh", "reload workspace status"),
     "",
-    truncateAssemble(w, [[C.dim, "  W/S select · Enter open · Esc back · Ctrl+C exit"]]),
+    truncateAssemble(w, [
+      [C.dim, "  W/S select · Enter open · Esc back · Ctrl+C exit"],
+    ]),
   ];
   return lines.slice(0, h);
 }
@@ -1223,29 +1282,59 @@ function trustBody(w, h) {
     lines.push("");
   }
   if (state.pendingTrustLevel === 3) {
-    lines.push(truncateAssemble(w, [[C.yellow, "  Level 3 requires confirmation. Press Y to apply or N to cancel."]]));
+    lines.push(
+      truncateAssemble(w, [
+        [
+          C.yellow,
+          "  Level 3 requires confirmation. Press Y to apply or N to cancel.",
+        ],
+      ]),
+    );
   }
-  lines.push(truncateAssemble(w, [[C.dim, "  W/S select · Enter apply · Esc back · Ctrl+C exit"]]));
+  lines.push(
+    truncateAssemble(w, [
+      [C.dim, "  W/S select · Enter apply · Esc back · Ctrl+C exit"],
+    ]),
+  );
   return lines.slice(0, h);
 }
-    
+
 function historyBody(w, h) {
   const lines = [
     c(C.bold, "  # Task History"),
     truncateAssemble(w, [[C.dim, "  " + "─".repeat(Math.max(1, w - 4))]]),
     "",
   ];
-  if (!state.history.length) lines.push(truncateAssemble(w, [[C.dim, "  No tasks submitted yet."]]));
-  state.history.slice().reverse().forEach((task, index) => {
-    lines.push(truncateAssemble(w, [[C.cyan, `  ${String(index + 1).padStart(2)}  `], [C.white, task]]));
-  });
-  lines.push("", truncateAssemble(w, [[C.dim, "  Esc back · Enter does not resubmit history"]]));
+  if (!state.history.length)
+    lines.push(truncateAssemble(w, [[C.dim, "  No tasks submitted yet."]]));
+  state.history
+    .slice()
+    .reverse()
+    .forEach((task, index) => {
+      lines.push(
+        truncateAssemble(w, [
+          [C.cyan, `  ${String(index + 1).padStart(2)}  `],
+          [C.white, task],
+        ]),
+      );
+    });
+  lines.push(
+    "",
+    truncateAssemble(w, [
+      [C.dim, "  Esc back · Enter does not resubmit history"],
+    ]),
+  );
   return lines.slice(0, h);
 }
 
 function listBody(w, h) {
   const lines = [];
-  lines.push(c(C.bold, `  # Experiments · ${state.experimentFilter} · ${state.experimentSort}`));
+  lines.push(
+    c(
+      C.bold,
+      `  # Experiments · ${state.experimentFilter} · ${state.experimentSort}`,
+    ),
+  );
   lines.push(
     truncateAssemble(w, [[C.dim, "  " + "─".repeat(Math.max(1, w - 4))]]),
   );
@@ -1259,12 +1348,20 @@ function listBody(w, h) {
     return lines;
   }
   lines.push(
-    truncateAssemble(w, [[C.dim, "    ID   STATUS         PROJECT          SKILL        AGE   TASK"]]),
+    truncateAssemble(w, [
+      [
+        C.dim,
+        "    ID   STATUS         PROJECT          SKILL        AGE   TASK",
+      ],
+    ]),
   );
   const maxVisible = Math.max(1, h - 5);
   state.sel = Math.min(Math.max(0, state.sel), state.experiments.length - 1);
   const maxPanelScroll = Math.max(0, state.experiments.length - maxVisible);
-  state.panelScroll = Math.min(Math.max(0, state.panelScroll || 0), maxPanelScroll);
+  state.panelScroll = Math.min(
+    Math.max(0, state.panelScroll || 0),
+    maxPanelScroll,
+  );
   if (state.sel < state.panelScroll) state.panelScroll = state.sel;
   if (state.sel >= state.panelScroll + maxVisible) {
     state.panelScroll = state.sel - maxVisible + 1;
@@ -1280,10 +1377,18 @@ function listBody(w, h) {
     const task = String(e.task || "").replace(/\s+/g, " ");
     lines.push(
       truncateAssemble(w, [
-        [index === state.sel ? C.cyan : C.dim, index === state.sel ? "▸ " : "  "],
+        [
+          index === state.sel ? C.cyan : C.dim,
+          index === state.sel ? "▸ " : "  ",
+        ],
         [C.cyan, String(e.id).padStart(4).padEnd(7)],
         [statusColor(e.status), String(e.status).padEnd(15)],
-        [C.white, String(project?.name || "-").slice(0, 16).padEnd(18)],
+        [
+          C.white,
+          String(project?.name || "-")
+            .slice(0, 16)
+            .padEnd(18),
+        ],
         [C.dim, skill.slice(0, 12).padEnd(14)],
         [C.dim, timeAgo(e.createdAt).padEnd(6)],
         [C.white, task.slice(0, Math.max(10, w - 78))],
@@ -1304,7 +1409,7 @@ function mainBody(w, h) {
   if (state.view === "skills") return skillsBody(w, h);
   if (state.view === "help") return helpBody(w, h);
   if (state.view === "check") return checkBody(w, h);
-    if (state.view === "history") return historyBody(w, h);
+  if (state.view === "history") return historyBody(w, h);
   if (state.view === "list") return listBody(w, h);
   if (state.backendOk === false && !state.exp) return errorBody(w, h);
   return chatBody(w, h);
@@ -1358,7 +1463,6 @@ function panelOverlay(cols, bodyH) {
   );
 }
 
-                                                                            
 function slashPopup(cols, maxRows = 10) {
   if (!state.slash?.list.length) return [];
   const itemCount = Math.max(1, Math.min(6, maxRows - 5));
@@ -1384,13 +1488,13 @@ function slashPopup(cols, maxRows = 10) {
   const line = (s) => {
     const plain = plainText(s);
     return (
-      " ".repeat(left) +
-      s +
-      " ".repeat(Math.max(0, cols - left - plain.length))
+      " ".repeat(left) + s + " ".repeat(Math.max(0, cols - left - plain.length))
     );
   };
   const popupRow = (text, style = C.gray) => {
-    const inner = plainText(text).slice(0, boxW - 4).padEnd(boxW - 4);
+    const inner = plainText(text)
+      .slice(0, boxW - 4)
+      .padEnd(boxW - 4);
     return line(c(style, "│ " + inner + " │"));
   };
   const rows = [];
@@ -1415,7 +1519,6 @@ function slashPopup(cols, maxRows = 10) {
   return rows;
 }
 
-                                                               
 function composerRows(cols) {
   const CW = Math.max(10, Math.min(cols - 10, 80));
   const left = Math.max(1, Math.floor((cols - CW) / 2));
@@ -1443,7 +1546,10 @@ function composerRows(cols) {
   const expStatus = state.exp?.status;
   const status =
     state.loading || expStatus === "running"
-      ? { label: `${SPIN[Math.floor(Date.now() / 120) % SPIN.length]} WORKING`, color: C.yellow }
+      ? {
+          label: `${SPIN[Math.floor(Date.now() / 120) % SPIN.length]} WORKING`,
+          color: C.yellow,
+        }
       : expStatus === "needs_approval"
         ? { label: "! APPROVAL NEEDED", color: C.yellow }
         : expStatus === "failed"
@@ -1476,7 +1582,6 @@ function composerRows(cols) {
   return rows;
 }
 
-                                                                           
 function statusLine(cols) {
   const proj = state.projects.find((p) => p.id === state.projectId);
   const left = [["", "│ "]];
@@ -1565,8 +1670,6 @@ function updateSlash() {
   state.slashScroll = 0;
 }
 
-                                                             
-
 async function submitTask(raw) {
   const task = String(raw || "").trim();
   if (!task) return;
@@ -1601,11 +1704,10 @@ async function submitTask(raw) {
   state.questions = null;
   renderFrame();
   try {
-                                                                            
     if (state.exp) {
       const prev = state.exp;
       const msgs = prev.messages?.length ? [...prev.messages] : [];
-                                       
+
       if (!msgs.some((m) => m.role === "user") && prev.task) {
         msgs.unshift({
           role: "user",
@@ -1613,7 +1715,7 @@ async function submitTask(raw) {
           createdAt: prev.createdAt,
         });
       }
-                                           
+
       if (!msgs.some((m) => m.role === "assistant") && prev.answer) {
         msgs.push({
           role: "assistant",
@@ -1773,9 +1875,17 @@ async function runCommand(line) {
         break;
       case "/filter": {
         const filter = arg.toLowerCase() || "all";
-        const valid = ["all", "running", "completed", "failed", "cancelled", "needs_approval"];
+        const valid = [
+          "all",
+          "running",
+          "completed",
+          "failed",
+          "cancelled",
+          "needs_approval",
+        ];
         if (!valid.includes(filter)) {
-          state.status = "Usage: /filter <all|running|completed|failed|cancelled|needs_approval>";
+          state.status =
+            "Usage: /filter <all|running|completed|failed|cancelled|needs_approval>";
           break;
         }
         state.experimentFilter = filter;
@@ -1850,7 +1960,8 @@ async function runCommand(line) {
           body: JSON.stringify({ name: path.basename(cp), path: cp }),
         });
         if (!np?.id) {
-          state.status = "Project connection failed: backend returned no project id.";
+          state.status =
+            "Project connection failed: backend returned no project id.";
           break;
         }
         state.projectId = np.id;
@@ -1907,7 +2018,9 @@ async function runCommand(line) {
         }
         await loadProjects();
         const p = state.projects.find(
-          (project) => project.id === key || project.name.toLowerCase() === key.toLowerCase(),
+          (project) =>
+            project.id === key ||
+            project.name.toLowerCase() === key.toLowerCase(),
         );
         if (!p) {
           state.status = `No project matches: "${key}"`;
@@ -1928,7 +2041,9 @@ async function runCommand(line) {
         }
         await loadProjects();
         const p = state.projects.find(
-          (project) => project.id === arg || project.name.toLowerCase() === arg.toLowerCase(),
+          (project) =>
+            project.id === arg ||
+            project.name.toLowerCase() === arg.toLowerCase(),
         );
         if (!p) {
           state.status = `No project matches: "${arg}"`;
@@ -1949,7 +2064,8 @@ async function runCommand(line) {
         }
         if (level === 3 && state.trustLevel !== 3) {
           state.pendingTrustLevel = 3;
-          state.status = "Level 3 enables autonomous edits and commands. Press Y to confirm or N to cancel.";
+          state.status =
+            "Level 3 enables autonomous edits and commands. Press Y to confirm or N to cancel.";
           break;
         }
         await applyTrustLevel(level);
@@ -2237,7 +2353,8 @@ async function handleKey(k) {
     if (state.panelOpen) {
       if (state.panelView === "list") {
         const n = state.experiments.length;
-        if (n) state.sel = (state.sel + (k === "up" || k === "w" ? -1 : 1) + n) % n;
+        if (n)
+          state.sel = (state.sel + (k === "up" || k === "w" ? -1 : 1) + n) % n;
       } else if (state.panelView === "projects") {
         const n = state.projects.length;
         if (n)
@@ -2248,7 +2365,8 @@ async function handleKey(k) {
     }
     if (state.view === "list") {
       const n = state.experiments.length;
-      if (n) state.sel = (state.sel + (k === "up" || k === "w" ? -1 : 1) + n) % n;
+      if (n)
+        state.sel = (state.sel + (k === "up" || k === "w" ? -1 : 1) + n) % n;
       return;
     }
     if (state.view === "projects") {
@@ -2260,7 +2378,10 @@ async function handleKey(k) {
     }
     if (state.view === "chat" && state.exp) {
       state.follow = false;
-      state.scroll = Math.max(0, (state.scroll || 0) + (k === "up" || k === "w" ? -3 : 3));
+      state.scroll = Math.max(
+        0,
+        (state.scroll || 0) + (k === "up" || k === "w" ? -3 : 3),
+      );
     }
     return;
   }
@@ -2311,8 +2432,6 @@ async function handleKey(k) {
     return;
   }
 }
-
-                                                             
 
 const watching = new Set();
 async function watchExp(id) {

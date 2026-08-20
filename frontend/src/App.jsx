@@ -165,13 +165,21 @@ function Icon({ name, size = 16, className }) {
   );
 }
 
-function SlashTextarea({ value, onChange, onSelect, commands, onKeyDown, ...rest }) {
+function SlashTextarea({
+  value,
+  onChange,
+  onSelect,
+  commands,
+  onKeyDown,
+  ...rest
+}) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [dismissed, setDismissed] = useState(false);
 
   const match = useMemo(
-    () => (typeof value === "string" ? value.match(/(^|\s)\/([a-zA-Z-]*)$/) : null),
-    [value]
+    () =>
+      typeof value === "string" ? value.match(/(^|\s)\/([a-zA-Z-]*)$/) : null,
+    [value],
   );
   const prefix = match ? match[2].toLowerCase() : "";
   const open = !!match && !dismissed;
@@ -221,7 +229,12 @@ function SlashTextarea({ value, onChange, onSelect, commands, onKeyDown, ...rest
 
   return (
     <div className="slash-wrap">
-      <textarea value={value} onChange={(e) => onChange(e.target.value)} onKeyDown={handleKeyDown} {...rest} />
+      <textarea
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={handleKeyDown}
+        {...rest}
+      />
       {open && filtered.length > 0 && (
         <div className="slash-menu">
           <div className="slash-menu-head">Commands</div>
@@ -415,7 +428,9 @@ function ApprovalPrompt({ exp, onApprove }) {
   const risk = pending.risk?.level || "medium";
   const argsText = Object.keys(pending.args || {}).length
     ? Object.entries(pending.args)
-        .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
+        .map(
+          ([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`,
+        )
         .join(" · ")
     : "";
   const toolLabel = pending.tool.replace(/_/g, " ");
@@ -425,7 +440,6 @@ function ApprovalPrompt({ exp, onApprove }) {
     try {
       await onApprove(exp.id, pending.approvalId, decision);
     } catch {
-                              
     } finally {
       setBusy(false);
     }
@@ -434,7 +448,9 @@ function ApprovalPrompt({ exp, onApprove }) {
     <div className="approval-wrap">
       <div className={`approval-card ${risk}`}>
         <div className="approval-head">
-          <span className={`approval-badge ${risk}`}>{risk === "high" ? "!" : "✎"}</span>
+          <span className={`approval-badge ${risk}`}>
+            {risk === "high" ? "!" : "✎"}
+          </span>
           <span className="approval-title">Hermes wants to {toolLabel}</span>
           <span className={`approval-risk ${risk}`}>{risk} risk</span>
         </div>
@@ -442,15 +458,29 @@ function ApprovalPrompt({ exp, onApprove }) {
         <p className="approval-reason">
           {pending.explanation || "Review this action before allowing it."}
         </p>
-        {pending.risk?.reason && <p className="approval-reason">{pending.risk.reason}</p>}
+        {pending.risk?.reason && (
+          <p className="approval-reason">{pending.risk.reason}</p>
+        )}
         <div className="approval-actions">
-          <button className="btn ghost" disabled={busy} onClick={() => decide("deny")}>
+          <button
+            className="btn ghost"
+            disabled={busy}
+            onClick={() => decide("deny")}
+          >
             Deny
           </button>
-          <button className="btn ghost" disabled={busy} onClick={() => decide("allow_once")}>
+          <button
+            className="btn ghost"
+            disabled={busy}
+            onClick={() => decide("allow_once")}
+          >
             Allow once
           </button>
-          <button className="btn primary" disabled={busy} onClick={() => decide("allow_task")}>
+          <button
+            className="btn primary"
+            disabled={busy}
+            onClick={() => decide("allow_task")}
+          >
             Allow this task
           </button>
         </div>
@@ -486,7 +516,8 @@ function severityOf(finding) {
   const s = finding.toLowerCase();
   if (s.startsWith("critical") || finding.startsWith("🔴")) return "critical";
   if (s.startsWith("warning") || finding.startsWith("🟡")) return "warning";
-  if (s.startsWith("suggestion") || finding.startsWith("🟢")) return "suggestion";
+  if (s.startsWith("suggestion") || finding.startsWith("🟢"))
+    return "suggestion";
   return "info";
 }
 
@@ -560,7 +591,12 @@ function Markdown({ text }) {
             return (
               <ul key={`${i}-${j}`}>
                 {p.split("\n").map((l, k) => (
-                  <li key={k} dangerouslySetInnerHTML={{ __html: inline(l.replace(/^[-*]\s+/, "")) }} />
+                  <li
+                    key={k}
+                    dangerouslySetInnerHTML={{
+                      __html: inline(l.replace(/^[-*]\s+/, "")),
+                    }}
+                  />
                 ))}
               </ul>
             );
@@ -581,7 +617,11 @@ const SKILL_META = {
   debugging: { label: "Debug", icon: "bug", color: "var(--red)" },
   coding: { label: "Code", icon: "wrench", color: "var(--cyan)" },
   research: { label: "Research", icon: "search", color: "var(--yellow)" },
-  brainstorming: { label: "Brainstorm", icon: "zap", color: "var(--purple, #a78bfa)" },
+  brainstorming: {
+    label: "Brainstorm",
+    icon: "zap",
+    color: "var(--purple, #a78bfa)",
+  },
   ui_analysis: { label: "UI", icon: "paint", color: "var(--pink, #f472b6)" },
   general: { label: "General", icon: "star", color: "var(--muted)" },
 };
@@ -590,7 +630,10 @@ function SkillBadge({ skill, size = "card" }) {
   if (!skill) return null;
   const meta = SKILL_META[skill] || SKILL_META.general;
   return (
-    <span className={`skill-badge ${size}`} style={{ "--skill-color": meta.color }}>
+    <span
+      className={`skill-badge ${size}`}
+      style={{ "--skill-color": meta.color }}
+    >
       <Icon name={meta.icon} size={size === "detail" ? 13 : 11} />
       {meta.label}
     </span>
@@ -599,13 +642,22 @@ function SkillBadge({ skill, size = "card" }) {
 
 function ExperimentCard({ exp, active, onClick, onDelete }) {
   return (
-    <div className={`exp-card ${exp.status} ${active ? "active" : ""}`} onClick={onClick}>
+    <div
+      className={`exp-card ${exp.status} ${active ? "active" : ""}`}
+      onClick={onClick}
+    >
       <div className="exp-head">
         <span className="exp-id">#{exp.id}</span>
-        {exp.kind === "automation" && <span className="auto-badge card">auto</span>}
-        {exp.bridge?.handedOff && <span className="auto-badge card bridge">agent</span>}
+        {exp.kind === "automation" && (
+          <span className="auto-badge card">auto</span>
+        )}
+        {exp.bridge?.handedOff && (
+          <span className="auto-badge card bridge">agent</span>
+        )}
         <SkillBadge skill={exp.skill} size="card" />
-        <span className={`exp-status ${exp.status}`}>{statusLabel(exp.status)}</span>
+        <span className={`exp-status ${exp.status}`}>
+          {statusLabel(exp.status)}
+        </span>
         <span className="exp-time">{timeAgo(exp.createdAt)}</span>
       </div>
       <p className="exp-task">{exp.task}</p>
@@ -633,7 +685,9 @@ function BrainstormCard({ b }) {
       <div className="diag-grid">
         <div className="diag-field">
           <label>Iterations</label>
-          <p>{b.iterations.length} (max {b.config?.maxIterations})</p>
+          <p>
+            {b.iterations.length} (max {b.config?.maxIterations})
+          </p>
         </div>
         <div className="diag-field">
           <label>Candidates considered</label>
@@ -654,13 +708,21 @@ function BrainstormCard({ b }) {
             <strong>Round {it.n}</strong>
             <span>
               best: {it.best} — {it.bestScore}/10
-              {it.improved === false ? " (no improvement)" : it.improved === true ? " (improved)" : ""}
+              {it.improved === false
+                ? " (no improvement)"
+                : it.improved === true
+                  ? " (improved)"
+                  : ""}
             </span>
           </div>
           <ul className="bs-candidates">
             {it.candidates.map((c, j) => (
               <li key={j}>
-                <span className={`bs-score bs-score-${c.score >= 8 ? "hi" : c.score >= 5 ? "mid" : "lo"}`}>{c.score}</span>
+                <span
+                  className={`bs-score bs-score-${c.score >= 8 ? "hi" : c.score >= 5 ? "mid" : "lo"}`}
+                >
+                  {c.score}
+                </span>
                 <span>{c.title}</span>
                 {c.notes && <span className="bs-note">— {c.notes}</span>}
               </li>
@@ -730,14 +792,19 @@ function DiagnosisActions({ exp, onReply, onApplyFix }) {
   const [showFiles, setShowFiles] = useState(false);
   const [fileBodies, setFileBodies] = useState({});
   const [loadingFile, setLoadingFile] = useState(null);
-  const [busy, setBusy] = useState(null);                                
-  const [apply, setApply] = useState(null);                   
+  const [busy, setBusy] = useState(null);
+  const [apply, setApply] = useState(null);
 
   const diag = exp.diagnosis || {};
   const files = exp.contextFiles || [];
   const canApply =
-    !!diag.fix && !!diag.location && !/unknown/i.test(diag.location || "") && !!exp.projectId;
-  const targetFile = (diag.location || "").split(/[,:]\s*line\s*\d+/i)[0].trim();
+    !!diag.fix &&
+    !!diag.location &&
+    !/unknown/i.test(diag.location || "") &&
+    !!exp.projectId;
+  const targetFile = (diag.location || "")
+    .split(/[,:]\s*line\s*\d+/i)[0]
+    .trim();
 
   const quick = async (kind) => {
     if (busy) return;
@@ -747,10 +814,9 @@ function DiagnosisActions({ exp, onReply, onApplyFix }) {
         exp.id,
         kind === "explain"
           ? "Explain this diagnosis in more detail — step by step, in plain language."
-          : "Give me a more concrete suggested fix with the exact code changes I should make."
+          : "Give me a more concrete suggested fix with the exact code changes I should make.",
       );
     } catch {
-                              
     } finally {
       setBusy(null);
     }
@@ -792,11 +858,21 @@ function DiagnosisActions({ exp, onReply, onApplyFix }) {
   return (
     <>
       <div className="diag-actions">
-        <button className="btn ghost" disabled={!!busy} onClick={() => quick("explain")}>
-          <Icon name="search" size={13} /> {busy === "explain" ? "Working…" : "Explain"}
+        <button
+          className="btn ghost"
+          disabled={!!busy}
+          onClick={() => quick("explain")}
+        >
+          <Icon name="search" size={13} />{" "}
+          {busy === "explain" ? "Working…" : "Explain"}
         </button>
-        <button className="btn ghost" disabled={!!busy} onClick={() => quick("suggest")}>
-          <Icon name="wrench" size={13} /> {busy === "suggest" ? "Working…" : "Suggest Fix"}
+        <button
+          className="btn ghost"
+          disabled={!!busy}
+          onClick={() => quick("suggest")}
+        >
+          <Icon name="wrench" size={13} />{" "}
+          {busy === "suggest" ? "Working…" : "Suggest Fix"}
         </button>
         <button
           className="btn ghost"
@@ -804,7 +880,8 @@ function DiagnosisActions({ exp, onReply, onApplyFix }) {
           title={files.length ? "" : "No files were read for this experiment"}
           onClick={() => setShowFiles(!showFiles)}
         >
-          <Icon name="file" size={13} /> {showFiles ? "Hide Files" : "Show Files"}
+          <Icon name="file" size={13} />{" "}
+          {showFiles ? "Hide Files" : "Show Files"}
         </button>
         <button
           className="btn primary"
@@ -827,7 +904,9 @@ function DiagnosisActions({ exp, onReply, onApplyFix }) {
             <div key={f} className="sf-file">
               <button className="sf-file-btn" onClick={() => openFile(f)}>
                 <span className="file-dot" />
-                <span className="mono">{exp.pastedFile === f ? `Pasted code (${f})` : f}</span>
+                <span className="mono">
+                  {exp.pastedFile === f ? `Pasted code (${f})` : f}
+                </span>
                 {loadingFile === f && <span className="hint-dot" />}
               </button>
               {fileBodies[f] !== undefined && (
@@ -849,22 +928,30 @@ function DiagnosisActions({ exp, onReply, onApplyFix }) {
             {apply.phase === "confirm" && (
               <>
                 <h4>Apply fix</h4>
-                <p className="apply-intro">Hermes wants to modify a file in your project:</p>
+                <p className="apply-intro">
+                  Hermes wants to modify a file in your project:
+                </p>
                 <div className="apply-target">
-                  <Icon name="wrench" size={13} /> <span className="mono">{targetFile}</span>
+                  <Icon name="wrench" size={13} />{" "}
+                  <span className="mono">{targetFile}</span>
                 </div>
                 <p className="apply-note">
-                  Preview only. Nothing has changed yet. Review the exact replacement below before applying.
+                  Preview only. Nothing has changed yet. Review the exact
+                  replacement below before applying.
                 </p>
                 {apply.preview && (
                   <div className="fix-diff">
                     <div className="fix-diff-col">
                       <div className="fix-diff-label before">Before</div>
-                      <pre><code>{apply.preview.replaced}</code></pre>
+                      <pre>
+                        <code>{apply.preview.replaced}</code>
+                      </pre>
                     </div>
                     <div className="fix-diff-col">
                       <div className="fix-diff-label after">After</div>
-                      <pre><code>{apply.preview.replacement}</code></pre>
+                      <pre>
+                        <code>{apply.preview.replacement}</code>
+                      </pre>
                     </div>
                   </div>
                 )}
@@ -880,12 +967,14 @@ function DiagnosisActions({ exp, onReply, onApplyFix }) {
             )}
             {apply.phase === "busy" && (
               <p className="apply-note busy">
-                <span className="hint-dot" /> Hermes is preparing and applying the fix…
+                <span className="hint-dot" /> Hermes is preparing and applying
+                the fix…
               </p>
             )}
             {apply.phase === "previewing" && (
               <p className="apply-note busy">
-                <span className="hint-dot" /> Hermes is preparing a non-mutating preview…
+                <span className="hint-dot" /> Hermes is preparing a non-mutating
+                preview…
               </p>
             )}
             {apply.phase === "done" && (
@@ -908,11 +997,15 @@ function DiagnosisActions({ exp, onReply, onApplyFix }) {
                   </div>
                 )}
                 <p className="apply-note">
-                  Hermes modified <span className="mono">{targetFile}</span>. The original content is
-                  saved on the experiment — you can roll it back from the chat.
+                  Hermes modified <span className="mono">{targetFile}</span>.
+                  The original content is saved on the experiment — you can roll
+                  it back from the chat.
                 </p>
                 <div className="apply-actions">
-                  <button className="btn primary" onClick={() => setApply(null)}>
+                  <button
+                    className="btn primary"
+                    onClick={() => setApply(null)}
+                  >
                     Done
                   </button>
                 </div>
@@ -923,7 +1016,10 @@ function DiagnosisActions({ exp, onReply, onApplyFix }) {
                 <h4>Couldn't apply fix</h4>
                 <p className="apply-note error">{apply.msg}</p>
                 <div className="apply-actions">
-                  <button className="btn primary" onClick={() => setApply(null)}>
+                  <button
+                    className="btn primary"
+                    onClick={() => setApply(null)}
+                  >
                     Close
                   </button>
                 </div>
@@ -949,9 +1045,11 @@ function UiBreakdown({ exp, onReply }) {
     if (asking) return;
     setAsking(true);
     try {
-      await onReply(exp.id, "Give me a better direction for this design — propose concrete, specific improvements.");
+      await onReply(
+        exp.id,
+        "Give me a better direction for this design — propose concrete, specific improvements.",
+      );
     } catch {
-                              
     } finally {
       setAsking(false);
     }
@@ -987,7 +1085,8 @@ function UiBreakdown({ exp, onReply }) {
       )}
       <div className="ui-actions">
         <button className="btn ghost" disabled={asking} onClick={askDirection}>
-          <Icon name="zap" size={13} /> {asking ? "Working…" : "Better direction"}
+          <Icon name="zap" size={13} />{" "}
+          {asking ? "Working…" : "Better direction"}
         </button>
       </div>
     </div>
@@ -1016,7 +1115,10 @@ function ThinkingSection({ exp }) {
             const isDone = done.has(step);
             const isCurrent = !isDone && (i === 0 || done.has(PIPELINE[i - 1]));
             return (
-              <div key={step} className={`step ${isDone ? "done" : isCurrent ? "running" : ""}`}>
+              <div
+                key={step}
+                className={`step ${isDone ? "done" : isCurrent ? "running" : ""}`}
+              >
                 <span className="step-dot" />
                 {step}
               </div>
@@ -1025,7 +1127,7 @@ function ThinkingSection({ exp }) {
         </div>
       </div>
     );
-}
+  }
 
   return (
     <div className={`thinking ${open ? "open" : ""}`}>
@@ -1047,7 +1149,9 @@ function ThinkingSection({ exp }) {
           )}
           {files.length > 0 && (
             <div className="thinking-group">
-              <div className="thinking-group-label">Read {files.length} files</div>
+              <div className="thinking-group-label">
+                Read {files.length} files
+              </div>
               {files.map((f) => (
                 <div key={f} className="thinking-op">
                   <span className="op-arrow">→</span> {f}
@@ -1060,7 +1164,8 @@ function ThinkingSection({ exp }) {
               <div className="thinking-group-label">Tools</div>
               {exp.toolCalls.map((t, i) => (
                 <div key={i} className="thinking-op">
-                  <span className="op-arrow">→</span> {t.name} {JSON.stringify(t.args)}
+                  <span className="op-arrow">→</span> {t.name}{" "}
+                  {JSON.stringify(t.args)}
                   {t.error ? " · failed" : ""}
                 </div>
               ))}
@@ -1070,7 +1175,8 @@ function ThinkingSection({ exp }) {
             <div className="thinking-group">
               <div className="thinking-group-label">Context</div>
               <div className="thinking-op">
-                <span className="op-arrow">→</span> Built project context in {(contextMs / 1000).toFixed(1)}s
+                <span className="op-arrow">→</span> Built project context in{" "}
+                {(contextMs / 1000).toFixed(1)}s
               </div>
             </div>
           )}
@@ -1078,7 +1184,8 @@ function ThinkingSection({ exp }) {
             <div className="thinking-group">
               <div className="thinking-group-label">AI</div>
               <div className="thinking-op">
-                <span className="op-arrow">→</span> {model} responded in {(aiMs / 1000).toFixed(1)}s
+                <span className="op-arrow">→</span> {model} responded in{" "}
+                {(aiMs / 1000).toFixed(1)}s
               </div>
             </div>
           )}
@@ -1088,7 +1195,16 @@ function ThinkingSection({ exp }) {
   );
 }
 
-function ChatThread({ exp, onReply, onApplyFix, onApprove, onRollback, onCancel, onRetry, onEditMessage }) {
+function ChatThread({
+  exp,
+  onReply,
+  onApplyFix,
+  onApprove,
+  onRollback,
+  onCancel,
+  onRetry,
+  onEditMessage,
+}) {
   const [reply, setReply] = useState("");
   const [replying, setReplying] = useState(false);
   const [copiedKey, setCopiedKey] = useState(null);
@@ -1101,18 +1217,29 @@ function ChatThread({ exp, onReply, onApplyFix, onApprove, onRollback, onCancel,
     : exp.answer
       ? [
           { role: "user", content: exp.task, createdAt: exp.createdAt },
-          { role: "assistant", content: exp.answer, createdAt: exp.completedAt },
+          {
+            role: "assistant",
+            content: exp.answer,
+            createdAt: exp.completedAt,
+          },
         ]
       : [{ role: "user", content: exp.task, createdAt: exp.createdAt }];
 
-  const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
+  const lastAssistant = [...messages]
+    .reverse()
+    .find((m) => m.role === "assistant");
   const findings = exp.findings?.length
     ? exp.findings
     : parseFindings(lastAssistant?.content || "");
   const busy = exp.status === "running" || exp.status === "needs_approval";
 
   const fmtTime = (ts) =>
-    ts ? new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+    ts
+      ? new Date(ts).toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : "";
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -1127,7 +1254,6 @@ function ChatThread({ exp, onReply, onApplyFix, onApprove, onRollback, onCancel,
       await onReply(exp.id, msg);
       setReply("");
     } catch {
-                              
     } finally {
       setReplying(false);
     }
@@ -1138,9 +1264,7 @@ function ChatThread({ exp, onReply, onApplyFix, onApprove, onRollback, onCancel,
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
       setTimeout(() => setCopiedKey((k) => (k === key ? null : k)), 1500);
-    } catch {
-                                       
-    }
+    } catch {}
   };
 
   const retryWith = async (prompt, withImage = false) => {
@@ -1173,7 +1297,7 @@ function ChatThread({ exp, onReply, onApplyFix, onApprove, onRollback, onCancel,
     const text = editText.trim();
     setEditingIndex(null);
     if (!text || !onEditMessage) return;
-    if (text === String(original ?? "").trim()) return;                             
+    if (text === String(original ?? "").trim()) return;
     onEditMessage(exp.id, i, text, true);
   };
 
@@ -1210,7 +1334,10 @@ function ChatThread({ exp, onReply, onApplyFix, onApprove, onRollback, onCancel,
                         value={editText}
                         onChange={(e) => setEditText(e.target.value)}
                         autoFocus
-                        rows={Math.min(8, Math.max(2, editText.split("\n").length))}
+                        rows={Math.min(
+                          8,
+                          Math.max(2, editText.split("\n").length),
+                        )}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                             e.preventDefault();
@@ -1220,17 +1347,25 @@ function ChatThread({ exp, onReply, onApplyFix, onApprove, onRollback, onCancel,
                         }}
                       />
                       {editText.trim() === String(m.content ?? "").trim() && (
-                        <p className="msg-edit-hint">No changes — edit the text to redo the response.</p>
+                        <p className="msg-edit-hint">
+                          No changes — edit the text to redo the response.
+                        </p>
                       )}
                       <div className="msg-edit-actions">
                         <button
                           className="btn primary"
                           onClick={() => saveEdit(i, m.content)}
-                          disabled={!editText.trim() || editText.trim() === String(m.content ?? "").trim()}
+                          disabled={
+                            !editText.trim() ||
+                            editText.trim() === String(m.content ?? "").trim()
+                          }
                         >
                           <Icon name="check" size={13} /> Save
                         </button>
-                        <button className="btn ghost" onClick={() => setEditingIndex(null)}>
+                        <button
+                          className="btn ghost"
+                          onClick={() => setEditingIndex(null)}
+                        >
                           Cancel
                         </button>
                       </div>
@@ -1250,7 +1385,9 @@ function ChatThread({ exp, onReply, onApplyFix, onApprove, onRollback, onCancel,
                     </button>
                     <button
                       className="msg-action-btn"
-                      title={copiedKey === `u-${i}` ? "Copied!" : "Copy message"}
+                      title={
+                        copiedKey === `u-${i}` ? "Copied!" : "Copy message"
+                      }
                       onClick={() => copyText(m.content, `u-${i}`)}
                     >
                       <Icon name="copy" size={13} />
@@ -1271,26 +1408,36 @@ function ChatThread({ exp, onReply, onApplyFix, onApprove, onRollback, onCancel,
                     {m === lastAssistant && exp.status === "completed" && (
                       <DiagnosisCard d={exp.diagnosis} />
                     )}
-                    {m === lastAssistant && exp.status === "completed" && exp.diagnosis && (
-                      <DiagnosisActions exp={exp} onReply={onReply} onApplyFix={onApplyFix} />
-                    )}
-                    {m === lastAssistant && exp.status === "completed" && exp.uiAnalysis && (
-                      <UiBreakdown exp={exp} onReply={onReply} />
-                    )}
-                    {m === lastAssistant && exp.status === "completed" && exp.brainstorm && (
-                      <BrainstormCard b={exp.brainstorm} />
-                    )}
-                    {m === lastAssistant && exp.status === "completed" && findings.length > 0 && (
-                      <div className="findings">
-                        <h3>Findings</h3>
-                        {findings.map((f, j) => (
-                          <div key={j} className={`finding ${severityOf(f)}`}>
-                            <span className="finding-mark" />
-                            <span>{stripMarker(f)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                    {m === lastAssistant &&
+                      exp.status === "completed" &&
+                      exp.diagnosis && (
+                        <DiagnosisActions
+                          exp={exp}
+                          onReply={onReply}
+                          onApplyFix={onApplyFix}
+                        />
+                      )}
+                    {m === lastAssistant &&
+                      exp.status === "completed" &&
+                      exp.uiAnalysis && (
+                        <UiBreakdown exp={exp} onReply={onReply} />
+                      )}
+                    {m === lastAssistant &&
+                      exp.status === "completed" &&
+                      exp.brainstorm && <BrainstormCard b={exp.brainstorm} />}
+                    {m === lastAssistant &&
+                      exp.status === "completed" &&
+                      findings.length > 0 && (
+                        <div className="findings">
+                          <h3>Findings</h3>
+                          {findings.map((f, j) => (
+                            <div key={j} className={`finding ${severityOf(f)}`}>
+                              <span className="finding-mark" />
+                              <span>{stripMarker(f)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     <Markdown text={m.content} />
                   </>
                 )}
@@ -1299,7 +1446,9 @@ function ChatThread({ exp, onReply, onApplyFix, onApprove, onRollback, onCancel,
                     <button
                       className="msg-action-btn"
                       disabled={busy}
-                      onClick={() => retryWith(lastUserMsg?.content || exp.task, true)}
+                      onClick={() =>
+                        retryWith(lastUserMsg?.content || exp.task, true)
+                      }
                     >
                       <Icon name="refresh" size={13} /> Try again
                     </button>
@@ -1313,7 +1462,7 @@ function ChatThread({ exp, onReply, onApplyFix, onApprove, onRollback, onCancel,
                   </div>
                 )}
               </div>
-            )
+            ),
           )}
           {exp.status === "failed" && (
             <div className="error-box">
@@ -1325,15 +1474,21 @@ function ChatThread({ exp, onReply, onApplyFix, onApprove, onRollback, onCancel,
               <span className="hint-dot" /> Hermes is working on it…
             </p>
           )}
-          {exp.status === "needs_approval" && <ApprovalPrompt exp={exp} onApprove={onApprove} />}
+          {exp.status === "needs_approval" && (
+            <ApprovalPrompt exp={exp} onApprove={onApprove} />
+          )}
           {exp.appliedFix && exp.status === "completed" && (
-            <div className={`fix-chip ${exp.appliedFix.rolledBack ? "rolled-back" : ""}`}>
+            <div
+              className={`fix-chip ${exp.appliedFix.rolledBack ? "rolled-back" : ""}`}
+            >
               <span className="fix-chip-text">
                 <Icon name="wrench" size={12} />
                 {exp.appliedFix.rolledBack
                   ? `Fix rolled back — ${exp.appliedFix.path} is back to its original content.`
                   : `Fix applied to `}
-                {!exp.appliedFix.rolledBack && <span className="mono">{exp.appliedFix.path}</span>}
+                {!exp.appliedFix.rolledBack && (
+                  <span className="mono">{exp.appliedFix.path}</span>
+                )}
               </span>
               {!exp.appliedFix.rolledBack && (
                 <button
@@ -1341,9 +1496,7 @@ function ChatThread({ exp, onReply, onApplyFix, onApprove, onRollback, onCancel,
                   onClick={async () => {
                     try {
                       await onRollback(exp.id);
-                    } catch {
-                                              
-                    }
+                    } catch {}
                   }}
                 >
                   Rollback
@@ -1417,7 +1570,11 @@ function BridgeResultCard({ bridge }) {
         </div>
         <div className="diag-field">
           <label>Agent time</label>
-          <p>{bridge.elapsedMs != null ? `${Math.round(bridge.elapsedMs / 1000)}s` : "—"}</p>
+          <p>
+            {bridge.elapsedMs != null
+              ? `${Math.round(bridge.elapsedMs / 1000)}s`
+              : "—"}
+          </p>
         </div>
         {bridge.model && (
           <div className="diag-field">
@@ -1427,7 +1584,12 @@ function BridgeResultCard({ bridge }) {
         )}
         <div className="diag-field">
           <label>Files changed</label>
-          <p>{files.length ? files.length : "none"}{bridge.removedFiles?.length ? ` · ${bridge.removedFiles.length} removed` : ""}</p>
+          <p>
+            {files.length ? files.length : "none"}
+            {bridge.removedFiles?.length
+              ? ` · ${bridge.removedFiles.length} removed`
+              : ""}
+          </p>
         </div>
       </div>
       {files.length > 0 && (
@@ -1448,12 +1610,17 @@ function BridgeResultCard({ bridge }) {
           {bridge.verify.skipped ? (
             <p className="bridge-hint">{bridge.verify.skipped}</p>
           ) : (
-            <div className={`bridge-verify ${bridge.verify.ok ? "ok" : "fail"}`}>
+            <div
+              className={`bridge-verify ${bridge.verify.ok ? "ok" : "fail"}`}
+            >
               <span>
-                <code>{bridge.verify.command}</code> — exit code {bridge.verify.exitCode}
+                <code>{bridge.verify.command}</code> — exit code{" "}
+                {bridge.verify.exitCode}
                 {bridge.verify.timedOut ? " (timed out)" : ""}
               </span>
-              {bridge.verify.output && <pre className="bridge-verify-out">{bridge.verify.output}</pre>}
+              {bridge.verify.output && (
+                <pre className="bridge-verify-out">{bridge.verify.output}</pre>
+              )}
             </div>
           )}
         </div>
@@ -1462,7 +1629,17 @@ function BridgeResultCard({ bridge }) {
   );
 }
 
-function ExperimentDetail({ exp, onReply, onDelete, onApplyFix, onApprove, onRollback, onCancel, onRetry, onEditMessage }) {
+function ExperimentDetail({
+  exp,
+  onReply,
+  onDelete,
+  onApplyFix,
+  onApprove,
+  onRollback,
+  onCancel,
+  onRetry,
+  onEditMessage,
+}) {
   return (
     <div className="exp-detail">
       <div className="exp-detail-head">
@@ -1471,7 +1648,9 @@ function ExperimentDetail({ exp, onReply, onDelete, onApplyFix, onApprove, onRol
           <SkillBadge skill={exp.skill} size="detail" />
         </h2>
         <div className="exp-detail-actions">
-          <span className={`exp-status ${exp.status}`}>{statusLabel(exp.status)}</span>
+          <span className={`exp-status ${exp.status}`}>
+            {statusLabel(exp.status)}
+          </span>
           <button
             className="btn danger"
             onClick={() => {
@@ -1502,7 +1681,22 @@ function ExperimentDetail({ exp, onReply, onDelete, onApplyFix, onApprove, onRol
   );
 }
 
-function Dashboard({ onSubmit, running, experiments, projects, activeProjectId, onSetActive, active, onReply, onOpenExp, onApplyFix, onApprove, onRollback, onCancel, onEditMessage }) {
+function Dashboard({
+  onSubmit,
+  running,
+  experiments,
+  projects,
+  activeProjectId,
+  onSetActive,
+  active,
+  onReply,
+  onOpenExp,
+  onApplyFix,
+  onApprove,
+  onRollback,
+  onCancel,
+  onEditMessage,
+}) {
   const [task, setTask] = useState("");
   const [debugMode, setDebugMode] = useState(false);
   const [uiMode, setUiMode] = useState(false);
@@ -1586,11 +1780,17 @@ function Dashboard({ onSubmit, running, experiments, projects, activeProjectId, 
         <p className="eyebrow">Hermes Command Line</p>
         <h1 className="hero">
           {uiMode ? (
-            <>Upload a screenshot to <em>analyze</em></>
+            <>
+              Upload a screenshot to <em>analyze</em>
+            </>
           ) : debugMode ? (
-            <>Paste the error to <em>diagnose</em></>
+            <>
+              Paste the error to <em>diagnose</em>
+            </>
           ) : (
-            <>What do you want <em>Hermes</em> to do?</>
+            <>
+              What do you want <em>Hermes</em> to do?
+            </>
           )}
         </h1>
         <form className="prompt-box" onSubmit={submit}>
@@ -1646,7 +1846,11 @@ function Dashboard({ onSubmit, running, experiments, projects, activeProjectId, 
                 />
                 {image ? (
                   <div className="upload-preview-wrap">
-                    <img className="upload-preview" src={image} alt="screenshot preview" />
+                    <img
+                      className="upload-preview"
+                      src={image}
+                      alt="screenshot preview"
+                    />
                     <div className="upload-meta">
                       <span className="upload-name">{imageName}</span>
                       <button
@@ -1664,8 +1868,12 @@ function Dashboard({ onSubmit, running, experiments, projects, activeProjectId, 
                 ) : (
                   <label htmlFor="ui-file" className="upload-label">
                     <Icon name="paint" size={20} />
-                    <span className="upload-title">Click to upload a screenshot, or drop one here</span>
-                    <span className="upload-hint">PNG, JPG, WebP or GIF · max 8MB</span>
+                    <span className="upload-title">
+                      Click to upload a screenshot, or drop one here
+                    </span>
+                    <span className="upload-hint">
+                      PNG, JPG, WebP or GIF · max 8MB
+                    </span>
                   </label>
                 )}
               </div>
@@ -1680,9 +1888,9 @@ function Dashboard({ onSubmit, running, experiments, projects, activeProjectId, 
             onSelect={applyCommand}
             placeholder={
               uiMode
-                ? "Optional — what should Hermes focus on? e.g. \"the checkout modal\""
+                ? 'Optional — what should Hermes focus on? e.g. "the checkout modal"'
                 : debugMode
-                  ? 'Paste the error or stack trace here, e.g. "Cannot read properties of undefined (reading \'ingredients\')"'
+                  ? "Paste the error or stack trace here, e.g. \"Cannot read properties of undefined (reading 'ingredients')\""
                   : 'e.g. "Investigate why the login button isn\'t working." · type / for commands'
             }
             rows={debugMode ? 6 : 2}
@@ -1758,7 +1966,11 @@ function Dashboard({ onSubmit, running, experiments, projects, activeProjectId, 
           </div>
           <div className="exp-list">
             {experiments.slice(0, 4).map((exp) => (
-              <ExperimentCard key={exp.id} exp={exp} onClick={() => onOpenExp(exp.id)} />
+              <ExperimentCard
+                key={exp.id}
+                exp={exp}
+                onClick={() => onOpenExp(exp.id)}
+              />
             ))}
           </div>
         </section>
@@ -1781,7 +1993,8 @@ function ProjectCard({ project, active, onOpen, onDelete }) {
           className="exp-delete"
           onClick={(e) => {
             e.stopPropagation();
-            if (confirm(`Remove project "${project.name}"?`)) onDelete(project.id);
+            if (confirm(`Remove project "${project.name}"?`))
+              onDelete(project.id);
           }}
           title="Remove"
         >
@@ -1790,9 +2003,16 @@ function ProjectCard({ project, active, onOpen, onDelete }) {
       </div>
       <div className="project-stats">
         <span>{stats.totalFiles ?? "?"} files</span>
-        {Object.entries(stats).filter(([k]) => k !== "totalFiles").map(([k, v]) => (
-          v > 0 && <span key={k}>{v} {k}</span>
-        ))}
+        {Object.entries(stats)
+          .filter(([k]) => k !== "totalFiles")
+          .map(
+            ([k, v]) =>
+              v > 0 && (
+                <span key={k}>
+                  {v} {k}
+                </span>
+              ),
+          )}
       </div>
     </div>
   );
@@ -1855,8 +2075,8 @@ function SettingsView() {
       <div className="settings-head">
         <h2>Settings</h2>
         <p className="settings-intro">
-          Trust levels control how much Hermes can do on its own. You can always deny an individual
-          action no matter the level.
+          Trust levels control how much Hermes can do on its own. You can always
+          deny an individual action no matter the level.
         </p>
       </div>
       {error && (
@@ -1871,7 +2091,10 @@ function SettingsView() {
       <div className="settings-card">
         <h3>Trust level</h3>
         {LEVELS.map((l) => (
-          <label key={l.value} className={`trust-option ${trustLevel === l.value ? "active" : ""}`}>
+          <label
+            key={l.value}
+            className={`trust-option ${trustLevel === l.value ? "active" : ""}`}
+          >
             <input
               type="radio"
               name="trust"
@@ -1885,7 +2108,11 @@ function SettingsView() {
           </label>
         ))}
         <div className="memory-actions">
-          <button className="btn primary" onClick={save} disabled={saving || !loaded}>
+          <button
+            className="btn primary"
+            onClick={save}
+            disabled={saving || !loaded}
+          >
             {saving ? "Saving…" : "Save"}
           </button>
         </div>
@@ -1967,11 +2194,14 @@ function BridgeSettings() {
               onChange={(e) => set({ enabled: e.target.checked })}
             />
             <div className="trust-option-body">
-              <span className="trust-option-label">Hand experiments to the Hermes Agent</span>
+              <span className="trust-option-label">
+                Hand experiments to the Hermes Agent
+              </span>
               <span className="trust-option-desc">
-                When a project is attached, the task is sent to your local Hermes Agent (Nous
-                Research) to execute — it reads, edits and verifies with its own tools. Your app
-                reports the result and what files changed. Turn this off to use the built-in AI.
+                When a project is attached, the task is sent to your local
+                Hermes Agent (Nous Research) to execute — it reads, edits and
+                verifies with its own tools. Your app reports the result and
+                what files changed. Turn this off to use the built-in AI.
               </span>
             </div>
           </label>
@@ -1986,8 +2216,10 @@ function BridgeSettings() {
               disabled={!cfg.enabled}
             />
             <span className="bridge-hint">
-              The Hermes Agent's OpenAI-compatible API server. Run <code>hermes gateway</code> after
-              setting <code>API_SERVER_ENABLED=true</code> in <code>~/.hermes/.env</code>.
+              The Hermes Agent's OpenAI-compatible API server. Run{" "}
+              <code>hermes gateway</code> after setting{" "}
+              <code>API_SERVER_ENABLED=true</code> in{" "}
+              <code>~/.hermes/.env</code>.
             </span>
           </div>
           <div className="bridge-field">
@@ -2012,15 +2244,24 @@ function BridgeSettings() {
               disabled={!cfg.enabled}
             />
             <span className="bridge-hint">
-              Runs in the project folder after the agent finishes, so you get proof the fix works.
-              Skipped automatically at trust level 1 (suggest only).
+              Runs in the project folder after the agent finishes, so you get
+              proof the fix works. Skipped automatically at trust level 1
+              (suggest only).
             </span>
           </div>
           <div className="memory-actions">
-            <button className="btn primary" onClick={save} disabled={saving || !cfg}>
+            <button
+              className="btn primary"
+              onClick={save}
+              disabled={saving || !cfg}
+            >
               {saving ? "Saving…" : "Save"}
             </button>
-            <button className="btn ghost" onClick={test} disabled={testing || !cfg.enabled}>
+            <button
+              className="btn ghost"
+              onClick={test}
+              disabled={testing || !cfg.enabled}
+            >
               {testing ? "Testing…" : "Test connection"}
             </button>
           </div>
@@ -2098,8 +2339,9 @@ function AutomationView({ experiments, onOpenExp }) {
       <div className="settings-head">
         <h2>Automation</h2>
         <p className="settings-intro">
-          Let Hermes work on its own: scan new projects for obvious issues and validate JSON files as
-          they appear. Every run becomes an automation report in Experiments.
+          Let Hermes work on its own: scan new projects for obvious issues and
+          validate JSON files as they appear. Every run becomes an automation
+          report in Experiments.
         </p>
       </div>
       {error && (
@@ -2128,7 +2370,9 @@ function AutomationView({ experiments, onOpenExp }) {
               </span>
             </div>
           </label>
-          <label className={`trust-option ${config.scanNewProject ? "active" : ""}`}>
+          <label
+            className={`trust-option ${config.scanNewProject ? "active" : ""}`}
+          >
             <input
               type="checkbox"
               checked={config.scanNewProject}
@@ -2138,11 +2382,14 @@ function AutomationView({ experiments, onOpenExp }) {
             <div className="trust-option-body">
               <span className="trust-option-label">Scan new projects</span>
               <span className="trust-option-desc">
-                When you add a project, Hermes scans it and reports obvious issues automatically.
+                When you add a project, Hermes scans it and reports obvious
+                issues automatically.
               </span>
             </div>
           </label>
-          <label className={`trust-option ${config.validateJson ? "active" : ""}`}>
+          <label
+            className={`trust-option ${config.validateJson ? "active" : ""}`}
+          >
             <input
               type="checkbox"
               checked={config.validateJson}
@@ -2150,10 +2397,12 @@ function AutomationView({ experiments, onOpenExp }) {
               onChange={(e) => set({ validateJson: e.target.checked })}
             />
             <div className="trust-option-body">
-              <span className="trust-option-label">Validate new JSON files</span>
+              <span className="trust-option-label">
+                Validate new JSON files
+              </span>
               <span className="trust-option-desc">
-                Every new .json file in a watched project gets a JSON.parse check. Broken files are
-                reported automatically.
+                Every new .json file in a watched project gets a JSON.parse
+                check. Broken files are reported automatically.
               </span>
             </div>
           </label>
@@ -2170,12 +2419,17 @@ function AutomationView({ experiments, onOpenExp }) {
                   onChange={(e) => set({ intervalMin: e.target.value })}
                   className="interval-input"
                 />{" "}
-                minute(s) — how often watched projects are checked for new files.
+                minute(s) — how often watched projects are checked for new
+                files.
               </span>
             </div>
           </label>
           <div className="memory-actions">
-            <button className="btn primary" onClick={save} disabled={saving || !config}>
+            <button
+              className="btn primary"
+              onClick={save}
+              disabled={saving || !config}
+            >
               {saving ? "Saving…" : "Save"}
             </button>
             <button className="btn ghost" onClick={runNow} disabled={running}>
@@ -2189,13 +2443,22 @@ function AutomationView({ experiments, onOpenExp }) {
       <div className="settings-card">
         <h3>Recent automation reports</h3>
         {reports.length === 0 ? (
-          <p className="dim">No automation reports yet. Add a project or run a scan to see results here.</p>
+          <p className="dim">
+            No automation reports yet. Add a project or run a scan to see
+            results here.
+          </p>
         ) : (
           <div className="auto-reports">
             {reports.slice(0, 10).map((e) => (
-              <div key={e.id} className={`auto-report ${e.status}`} onClick={() => onOpenExp?.(e.id)}>
+              <div
+                key={e.id}
+                className={`auto-report ${e.status}`}
+                onClick={() => onOpenExp?.(e.id)}
+              >
                 <div className="auto-report-head">
-                  <span className={`auto-badge ${e.autoSubtype}`}>{e.autoSubtype}</span>
+                  <span className={`auto-badge ${e.autoSubtype}`}>
+                    {e.autoSubtype}
+                  </span>
                   <span className="auto-status">{e.status}</span>
                   <span className="exp-time">{timeAgo(e.createdAt)}</span>
                 </div>
@@ -2203,7 +2466,8 @@ function AutomationView({ experiments, onOpenExp }) {
                 {e.error && <p className="exp-error">{e.error}</p>}
                 {e.findings?.length > 0 && (
                   <p className="auto-findings">
-                    {e.findings.length} finding{e.findings.length > 1 ? "s" : ""}
+                    {e.findings.length} finding
+                    {e.findings.length > 1 ? "s" : ""}
                   </p>
                 )}
               </div>
@@ -2241,7 +2505,6 @@ function KnowledgeView() {
 
   useEffect(() => {
     load(true);
-                                                           
   }, []);
 
   const add = async () => {
@@ -2280,7 +2543,16 @@ function KnowledgeView() {
     try {
       const r = await rescanKnowledge();
       setSaved(`Rescan done — ${r.noteCount} note(s) indexed.`);
-      setState((s) => (s ? { ...s, vaults: r.vaults, noteCount: r.noteCount, lastScanAt: r.lastScanAt } : s));
+      setState((s) =>
+        s
+          ? {
+              ...s,
+              vaults: r.vaults,
+              noteCount: r.noteCount,
+              lastScanAt: r.lastScanAt,
+            }
+          : s,
+      );
     } catch (err) {
       setError(err.message);
     } finally {
@@ -2303,7 +2575,8 @@ function KnowledgeView() {
     }
   };
 
-  const set = (patch) => setState((s) => (s ? { ...s, config: { ...s.config, ...patch } } : s));
+  const set = (patch) =>
+    setState((s) => (s ? { ...s, config: { ...s.config, ...patch } } : s));
 
   const search = async () => {
     if (!q.trim()) {
@@ -2326,8 +2599,8 @@ function KnowledgeView() {
       <div className="settings-head">
         <h2>Knowledge</h2>
         <p className="settings-intro">
-          Point Hermes at an Obsidian vault and your notes become long-term memory — the most
-          relevant ones are injected into every experiment.
+          Point Hermes at an Obsidian vault and your notes become long-term
+          memory — the most relevant ones are injected into every experiment.
         </p>
       </div>
       {error && (
@@ -2365,7 +2638,9 @@ function KnowledgeView() {
           </button>
         </div>
         {state && state.vaults.length === 0 && (
-          <p className="dim">No vaults yet. Add the folder of your Obsidian vault above.</p>
+          <p className="dim">
+            No vaults yet. Add the folder of your Obsidian vault above.
+          </p>
         )}
         {state &&
           state.vaults.map((v) => (
@@ -2396,7 +2671,8 @@ function KnowledgeView() {
           </button>
           {state?.lastScanAt > 0 && (
             <span className="dim knowledge-scan-time">
-              Last scanned {timeAgo(state.lastScanAt)} ago · {state.noteCount} note(s) indexed
+              Last scanned {timeAgo(state.lastScanAt)} ago · {state.noteCount}{" "}
+              note(s) indexed
             </span>
           )}
         </div>
@@ -2405,16 +2681,21 @@ function KnowledgeView() {
       {state && (
         <div className="settings-card">
           <h3>Injection</h3>
-          <label className={`trust-option ${state.config.inject ? "active" : ""}`}>
+          <label
+            className={`trust-option ${state.config.inject ? "active" : ""}`}
+          >
             <input
               type="checkbox"
               checked={state.config.inject}
               onChange={(e) => set({ inject: e.target.checked })}
             />
             <div className="trust-option-body">
-              <span className="trust-option-label">Inject knowledge into experiments</span>
+              <span className="trust-option-label">
+                Inject knowledge into experiments
+              </span>
               <span className="trust-option-desc">
-                Hermes reads your vault's most relevant notes at the start of every task.
+                Hermes reads your vault's most relevant notes at the start of
+                every task.
               </span>
             </div>
           </label>
@@ -2471,12 +2752,18 @@ function KnowledgeView() {
             onKeyDown={(e) => e.key === "Enter" && search()}
             placeholder="Search notes… (title, tags, aliases, content)"
           />
-          <button className="btn ghost" onClick={search} disabled={searching || !q.trim()}>
+          <button
+            className="btn ghost"
+            onClick={search}
+            disabled={searching || !q.trim()}
+          >
             <Icon name="search" size={13} />
             {searching ? "Searching…" : "Search"}
           </button>
         </div>
-        {notes && notes.length === 0 && <p className="dim">No notes match that search.</p>}
+        {notes && notes.length === 0 && (
+          <p className="dim">No notes match that search.</p>
+        )}
         {notes && notes.length > 0 && (
           <div className="knowledge-notes">
             {notes.map((n) => (
@@ -2484,15 +2771,21 @@ function KnowledgeView() {
                 <div className="knowledge-note-head">
                   <span className="knowledge-note-title">{n.title}</span>
                   <span className="dim">{n.path}</span>
-                  {n.score > 0 && <span className="auto-badge">{n.score} pts</span>}
+                  {n.score > 0 && (
+                    <span className="auto-badge">{n.score} pts</span>
+                  )}
                 </div>
-                {n.tags?.length > 0 && <span className="knowledge-tags">#{n.tags.join(" #")}</span>}
+                {n.tags?.length > 0 && (
+                  <span className="knowledge-tags">#{n.tags.join(" #")}</span>
+                )}
                 {n.linkCount > 0 && (
                   <span className="knowledge-links">
                     {n.linkCount} link{n.linkCount > 1 ? "s" : ""}
                   </span>
                 )}
-                {n.excerpt && <p className="knowledge-note-excerpt">{n.excerpt}</p>}
+                {n.excerpt && (
+                  <p className="knowledge-note-excerpt">{n.excerpt}</p>
+                )}
               </div>
             ))}
           </div>
@@ -2587,8 +2880,8 @@ function MemoryView() {
       <div className="memory-head">
         <h2>Memory</h2>
         <p className="memory-intro">
-          Hermes reads these notes at the start of every experiment, so you don't have to re-explain
-          your project or preferences each session.
+          Hermes reads these notes at the start of every experiment, so you
+          don't have to re-explain your project or preferences each session.
         </p>
       </div>
       {error && (
@@ -2609,7 +2902,8 @@ function MemoryView() {
             <h3>Global memory</h3>
           </div>
           <p className="memory-hint">
-            About you and Hermes — applies to every conversation, on every project.
+            About you and Hermes — applies to every conversation, on every
+            project.
           </p>
           <textarea
             value={globalText}
@@ -2618,7 +2912,11 @@ function MemoryView() {
             placeholder="e.g. User prefers Taglish, short answers, always include code samples."
           />
           <div className="memory-actions">
-            <button className="btn primary" onClick={saveGlobal} disabled={busy}>
+            <button
+              className="btn primary"
+              onClick={saveGlobal}
+              disabled={busy}
+            >
               {busy ? "Saving…" : "Save"}
             </button>
           </div>
@@ -2631,10 +2929,13 @@ function MemoryView() {
             <h3>Project memory</h3>
           </div>
           <p className="memory-hint">
-            Per-project notes — fed to Hermes whenever this project is attached. Use "Learn from scan"
-            to auto-generate them.
+            Per-project notes — fed to Hermes whenever this project is attached.
+            Use "Learn from scan" to auto-generate them.
           </p>
-          <select value={projectId} onChange={(e) => selectProject(e.target.value)}>
+          <select
+            value={projectId}
+            onChange={(e) => selectProject(e.target.value)}
+          >
             <option value="">Select a project…</option>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
@@ -2651,10 +2952,18 @@ function MemoryView() {
                 placeholder="e.g. Supabase auth, vanilla JS, pantry in LocalStorage, claymorphism, desktop-first."
               />
               <div className="memory-actions">
-                <button className="btn primary" onClick={saveProject} disabled={busy}>
+                <button
+                  className="btn primary"
+                  onClick={saveProject}
+                  disabled={busy}
+                >
                   {busy ? "Saving…" : "Save"}
                 </button>
-                <button className="btn ghost" onClick={learn} disabled={learning}>
+                <button
+                  className="btn ghost"
+                  onClick={learn}
+                  disabled={learning}
+                >
                   <Icon name="zap" size={13} />
                   {learning ? "Learning…" : "Learn from scan"}
                 </button>
@@ -2673,14 +2982,17 @@ function ToolsView() {
       <div className="tools-head">
         <h2>Tools</h2>
         <p className="tools-intro">
-          Hermes picks the tools it needs automatically while working on an experiment — no need to
-          call them yourself. Open a completed run and check its "Thought" section to see which tools
-          were used.
+          Hermes picks the tools it needs automatically while working on an
+          experiment — no need to call them yourself. Open a completed run and
+          check its "Thought" section to see which tools were used.
         </p>
       </div>
       <div className="tools-grid">
         {TOOL_MANIFEST.map((t) => (
-          <div key={t.name} className={`tool-card ${t.available ? "" : "locked"}`}>
+          <div
+            key={t.name}
+            className={`tool-card ${t.available ? "" : "locked"}`}
+          >
             <div className="tool-card-head">
               <span className="tool-icon">
                 <Icon name={t.icon} size={15} />
@@ -2699,7 +3011,13 @@ function ToolsView() {
   );
 }
 
-function ProjectsView({ projects, activeProjectId, onSetActive, onDelete, onAdd }) {
+function ProjectsView({
+  projects,
+  activeProjectId,
+  onSetActive,
+  onDelete,
+  onAdd,
+}) {
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
   const [adding, setAdding] = useState(false);
@@ -2792,13 +3110,18 @@ function ProjectsView({ projects, activeProjectId, onSetActive, onDelete, onAdd 
             value={path}
             onChange={(e) => setPath(e.target.value)}
           />
-          <button type="submit" className="btn primary" disabled={adding || !name.trim() || !path.trim()}>
+          <button
+            type="submit"
+            className="btn primary"
+            disabled={adding || !name.trim() || !path.trim()}
+          >
             <Icon name="plus" size={13} /> {adding ? "Adding…" : "Add"}
           </button>
         </form>
         {projects.length === 0 && (
           <p className="dim add-hint">
-            Add a project folder and Hermes will map it — files, structure, and stats.
+            Add a project folder and Hermes will map it — files, structure, and
+            stats.
           </p>
         )}
         <div className="project-list">
@@ -2830,7 +3153,9 @@ function ProjectsView({ projects, activeProjectId, onSetActive, onDelete, onAdd 
                 className={`btn ${opened.id === activeProjectId ? "primary" : "ghost"}`}
                 onClick={() => onSetActive(opened.id)}
               >
-                {opened.id === activeProjectId ? "Active project" : "Set as active"}
+                {opened.id === activeProjectId
+                  ? "Active project"
+                  : "Set as active"}
               </button>
               <button
                 className="btn ghost"
@@ -2863,7 +3188,11 @@ function ProjectsView({ projects, activeProjectId, onSetActive, onDelete, onAdd 
                   onChange={(e) => setSearchQ(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && doSearch()}
                 />
-                <button className="btn ghost" onClick={doSearch} disabled={searching}>
+                <button
+                  className="btn ghost"
+                  onClick={doSearch}
+                  disabled={searching}
+                >
                   <Icon name="search" size={13} />
                   {searching ? "Searching…" : "Search"}
                 </button>
@@ -2872,7 +3201,11 @@ function ProjectsView({ projects, activeProjectId, onSetActive, onDelete, onAdd 
             {matches.length > 0 && (
               <div className="match-list">
                 {matches.map((m, i) => (
-                  <div key={i} className="match-item" onClick={() => openFileContent(m.path)}>
+                  <div
+                    key={i}
+                    className="match-item"
+                    onClick={() => openFileContent(m.path)}
+                  >
                     <span className="match-path">{m.path}</span>
                     <span className="match-snippet">{m.snippet}</span>
                   </div>
@@ -2885,10 +3218,16 @@ function ProjectsView({ projects, activeProjectId, onSetActive, onDelete, onAdd 
               <div className="file-list">
                 {files.length === 0 && <p className="dim">No files found</p>}
                 {files.map((f) => (
-                  <div key={f.path} className={`file-item ${openFile === f.path ? "active" : ""}`} onClick={() => openFileContent(f.path)}>
+                  <div
+                    key={f.path}
+                    className={`file-item ${openFile === f.path ? "active" : ""}`}
+                    onClick={() => openFileContent(f.path)}
+                  >
                     <span className="file-dot" />
                     <span className="mono">{f.path}</span>
-                    <span className="file-size">{(f.size / 1024).toFixed(1)} KB</span>
+                    <span className="file-size">
+                      {(f.size / 1024).toFixed(1)} KB
+                    </span>
                   </div>
                 ))}
               </div>
@@ -2925,7 +3264,7 @@ function FilesView({ projects, onRefresh }) {
   const [fileContent, setFileContent] = useState("");
   const [busy, setBusy] = useState(false);
   const [rescanning, setRescanning] = useState(false);
-  const [explain, setExplain] = useState(null);                          
+  const [explain, setExplain] = useState(null);
   const viewerRef = useRef(null);
 
   const opened = projects.find((p) => p.id === projectId) || null;
@@ -3062,7 +3401,11 @@ function FilesView({ projects, onRefresh }) {
                 onChange={(e) => setSearchQ(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && doSearch()}
               />
-              <button className="btn ghost" onClick={doSearch} disabled={searching}>
+              <button
+                className="btn ghost"
+                onClick={doSearch}
+                disabled={searching}
+              >
                 <Icon name="search" size={13} />
                 {searching ? "Searching…" : "Search"}
               </button>
@@ -3072,7 +3415,11 @@ function FilesView({ projects, onRefresh }) {
           {matches.length > 0 && (
             <div className="match-list">
               {matches.map((m, i) => (
-                <div key={i} className="match-item" onClick={() => openFileContent(m.path)}>
+                <div
+                  key={i}
+                  className="match-item"
+                  onClick={() => openFileContent(m.path)}
+                >
                   <span className="match-path">{m.path}</span>
                   <span className="match-snippet">{m.snippet}</span>
                 </div>
@@ -3092,7 +3439,9 @@ function FilesView({ projects, onRefresh }) {
                 >
                   <span className="file-dot" />
                   <span className="mono">{f.path}</span>
-                  <span className="file-size">{(f.size / 1024).toFixed(1)} KB</span>
+                  <span className="file-size">
+                    {(f.size / 1024).toFixed(1)} KB
+                  </span>
                 </div>
               ))}
             </div>
@@ -3109,7 +3458,11 @@ function FilesView({ projects, onRefresh }) {
                 className="btn ghost"
                 disabled={explain?.phase === "busy"}
                 onClick={doExplain}
-                title={hasSelection() ? "Explain the code you selected" : "Explain this whole file"}
+                title={
+                  hasSelection()
+                    ? "Explain the code you selected"
+                    : "Explain this whole file"
+                }
               >
                 <Icon name="search" size={13} />
                 {explain?.phase === "busy"
@@ -3138,8 +3491,12 @@ function FilesView({ projects, onRefresh }) {
                 <Icon name="x" size={14} />
               </button>
             </div>
-            {explain.phase === "busy" && <p className="dim">Hermes is reading the code…</p>}
-            {explain.phase === "error" && <p className="explain-error">{explain.msg}</p>}
+            {explain.phase === "busy" && (
+              <p className="dim">Hermes is reading the code…</p>
+            )}
+            {explain.phase === "error" && (
+              <p className="explain-error">{explain.msg}</p>
+            )}
             {explain.phase === "done" && (
               <div className="explain-body">
                 <pre>
@@ -3179,7 +3536,9 @@ function App() {
     try {
       const projs = await getProjects();
       setProjects(projs);
-      setActiveProjectId((prev) => (prev && projs.some((p) => p.id === prev) ? prev : null));
+      setActiveProjectId((prev) =>
+        prev && projs.some((p) => p.id === prev) ? prev : null,
+      );
     } catch (err) {
       setError(err.message);
     }
@@ -3205,7 +3564,6 @@ function App() {
     mainRef.current?.scrollTo({ top: 0 });
   }, [view]);
 
-                                    
   useEffect(() => {
     if (!activeId) return;
 
@@ -3214,16 +3572,16 @@ function App() {
         prev.map((e) =>
           e.id === data.experimentId
             ? { ...e, progress: data.progress, status: "running" }
-            : e
-        )
+            : e,
+        ),
       );
     };
 
     const handleStatus = (data) => {
       setExperiments((prev) =>
         prev.map((e) =>
-          e.id === data.experimentId ? { ...e, status: data.status } : e
-        )
+          e.id === data.experimentId ? { ...e, status: data.status } : e,
+        ),
       );
       if (data.status === "completed" || data.status === "failed") {
         setRunning(false);
@@ -3235,17 +3593,16 @@ function App() {
         prev.map((e) =>
           e.id === data.experimentId
             ? { ...e, findings: [...(e.findings || []), data.finding] }
-            : e
-        )
+            : e,
+        ),
       );
     };
 
     const handleComplete = (data) => {
-                                                      
       getExperiment(data.experimentId)
         .then((exp) => {
           setExperiments((prev) =>
-            prev.map((e) => (e.id === data.experimentId ? exp : e))
+            prev.map((e) => (e.id === data.experimentId ? exp : e)),
           );
           setRunning(false);
         })
@@ -3257,8 +3614,8 @@ function App() {
         prev.map((e) =>
           e.id === data.experimentId
             ? { ...e, status: "failed", error: data.error }
-            : e
-        )
+            : e,
+        ),
       );
       setRunning(false);
     };
@@ -3281,10 +3638,8 @@ function App() {
     };
   }, [activeId, subscribe, unsubscribe]);
 
-                                                     
   useEffect(() => {
     if (wsConnected) {
-                                                      
       if (pollRef.current) {
         clearInterval(pollRef.current);
         pollRef.current = null;
@@ -3297,7 +3652,7 @@ function App() {
       try {
         const exp = await getExperiment(activeId);
         setExperiments((prev) =>
-          prev.map((e) => (e.id === activeId ? exp : e))
+          prev.map((e) => (e.id === activeId ? exp : e)),
         );
         if (exp.status === "completed" || exp.status === "failed") {
           setRunning(false);
@@ -3324,7 +3679,6 @@ function App() {
   const runTask = async (task, image = null) => {
     setError(null);
     try {
-                                                                
       const connectMatch = task.trim().match(/^\/connect\s+(.+)/i);
       if (connectMatch) {
         const folderPath = connectMatch[1].trim();
@@ -3333,7 +3687,7 @@ function App() {
           const proj = await addProject(folderName, folderPath);
           await refreshProjects();
           setActiveProjectId(proj.id);
-                                                                    
+
           try {
             const s = await getSettings();
             if (s.trustLevel < 2) await saveSettings(2);
@@ -3476,7 +3830,10 @@ function App() {
             <button
               key={item.id}
               className={`nav-item ${view === item.id && !active ? "active" : ""}`}
-              onClick={() => { setView(item.id); if (active) setActiveId(null); }}
+              onClick={() => {
+                setView(item.id);
+                if (active) setActiveId(null);
+              }}
             >
               <Icon name={item.icon} size={15} />
               <span>{item.label}</span>
@@ -3490,7 +3847,10 @@ function App() {
               <button
                 key={exp.id}
                 className={`recent-item ${exp.id === activeId ? "active" : ""}`}
-                onClick={() => { setActiveId(exp.id); setView("dashboard"); }}
+                onClick={() => {
+                  setActiveId(exp.id);
+                  setView("dashboard");
+                }}
               >
                 <span className="recent-text">{exp.task}</span>
                 <span className="recent-time">{timeAgo(exp.createdAt)}</span>
@@ -3502,9 +3862,17 @@ function App() {
           <div className="status-card">
             <span className={`status-dot ${online ? "on" : "off"}`} />
             <span className="status-label">
-              {online === null ? "Checking…" : online ? "Backend online" : "Backend offline"}
+              {online === null
+                ? "Checking…"
+                : online
+                  ? "Backend online"
+                  : "Backend offline"}
             </span>
-            {wsConnected && <span className="ws-indicator" title="Real-time updates active">●</span>}
+            {wsConnected && (
+              <span className="ws-indicator" title="Real-time updates active">
+                ●
+              </span>
+            )}
             <span className="status-url">{API_URL}</span>
           </div>
         </div>
@@ -3549,12 +3917,20 @@ function App() {
           />
         )}
 
-        {view === "files" && <FilesView projects={projects} onRefresh={refreshProject} />}
+        {view === "files" && (
+          <FilesView projects={projects} onRefresh={refreshProject} />
+        )}
 
         {view === "tools" && <ToolsView />}
 
         {view === "automation" && (
-          <AutomationView experiments={experiments} onOpenExp={(id) => { setActiveId(id); setView("experiments"); }} />
+          <AutomationView
+            experiments={experiments}
+            onOpenExp={(id) => {
+              setActiveId(id);
+              setView("experiments");
+            }}
+          />
         )}
 
         {view === "memory" && <MemoryView />}
@@ -3606,7 +3982,6 @@ function App() {
             </div>
           </div>
         )}
-
       </main>
     </div>
   );

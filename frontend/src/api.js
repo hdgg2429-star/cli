@@ -31,13 +31,13 @@ export async function createExperiment(task, projectId, image) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task, projectId, image }),
-    })
+    }),
   );
 }
 
 export async function deleteExperiment(id) {
   return handle(
-    await fetch(`${API_URL}/api/experiments/${id}`, { method: "DELETE" })
+    await fetch(`${API_URL}/api/experiments/${id}`, { method: "DELETE" }),
   );
 }
 
@@ -47,7 +47,7 @@ export async function replyExperiment(id, message) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message }),
-    })
+    }),
   );
 }
 
@@ -61,13 +61,13 @@ export async function addProject(name, path) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name, path }),
-    })
+    }),
   );
 }
 
 export async function deleteProject(id) {
   return handle(
-    await fetch(`${API_URL}/api/projects/${id}`, { method: "DELETE" })
+    await fetch(`${API_URL}/api/projects/${id}`, { method: "DELETE" }),
   );
 }
 
@@ -76,15 +76,27 @@ export async function refreshProject(id) {
 }
 
 export async function getProjectFiles(id, q = "") {
-  return handle(await fetch(`${API_URL}/api/projects/${id}/files?q=${encodeURIComponent(q)}`));
+  return handle(
+    await fetch(
+      `${API_URL}/api/projects/${id}/files?q=${encodeURIComponent(q)}`,
+    ),
+  );
 }
 
 export async function searchProject(id, q) {
-  return handle(await fetch(`${API_URL}/api/projects/${id}/search?q=${encodeURIComponent(q)}`));
+  return handle(
+    await fetch(
+      `${API_URL}/api/projects/${id}/search?q=${encodeURIComponent(q)}`,
+    ),
+  );
 }
 
 export async function getProjectFile(id, relPath) {
-  return handle(await fetch(`${API_URL}/api/projects/${id}/file?path=${encodeURIComponent(relPath)}`));
+  return handle(
+    await fetch(
+      `${API_URL}/api/projects/${id}/file?path=${encodeURIComponent(relPath)}`,
+    ),
+  );
 }
 
 export async function explainCode(projectId, path, selection) {
@@ -93,7 +105,7 @@ export async function explainCode(projectId, path, selection) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ projectId, path, selection }),
-    })
+    }),
   );
 }
 
@@ -103,7 +115,7 @@ export async function applyFix(id) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
-    })
+    }),
   );
 }
 
@@ -113,7 +125,7 @@ export async function previewFix(id) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
-    })
+    }),
   );
 }
 
@@ -127,7 +139,7 @@ export async function saveGlobalMemory(notes) {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ notes }),
-    })
+    }),
   );
 }
 
@@ -137,7 +149,7 @@ export async function saveProjectMemory(projectId, notes) {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ notes }),
-    })
+    }),
   );
 }
 
@@ -145,7 +157,7 @@ export async function learnProjectMemory(projectId) {
   return handle(
     await fetch(`${API_URL}/api/memory/projects/${projectId}/learn`, {
       method: "POST",
-    })
+    }),
   );
 }
 
@@ -155,7 +167,7 @@ export async function approveExperiment(id, approvalId, decision) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ approvalId, decision }),
-    })
+    }),
   );
 }
 
@@ -163,7 +175,7 @@ export async function rollbackFix(id) {
   return handle(
     await fetch(`${API_URL}/api/experiments/${id}/rollback`, {
       method: "POST",
-    })
+    }),
   );
 }
 
@@ -171,7 +183,7 @@ export async function cancelExperiment(id) {
   return handle(
     await fetch(`${API_URL}/api/experiments/${id}/cancel`, {
       method: "POST",
-    })
+    }),
   );
 }
 
@@ -181,7 +193,7 @@ export async function editExperimentMessage(id, index, content, redo = false) {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ content, redo }),
-    })
+    }),
   );
 }
 
@@ -199,7 +211,7 @@ export async function saveAutomation(config) {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(config),
-    })
+    }),
   );
 }
 
@@ -209,7 +221,7 @@ export async function runAutomation() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
-    })
+    }),
   );
 }
 
@@ -219,7 +231,7 @@ export async function saveSettings(trustLevel) {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ trustLevel }),
-    })
+    }),
   );
 }
 
@@ -233,7 +245,7 @@ export async function saveBridge(config) {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(config),
-    })
+    }),
   );
 }
 
@@ -243,7 +255,7 @@ export async function testBridge(config) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(config),
-    })
+    }),
   );
 }
 
@@ -257,7 +269,7 @@ export async function saveKnowledgeConfig(config) {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(config),
-    })
+    }),
   );
 }
 
@@ -267,24 +279,26 @@ export async function addVault(name, path) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name, path }),
-    })
+    }),
   );
 }
 
 export async function removeVault(id) {
   return handle(
-    await fetch(`${API_URL}/api/knowledge/vaults/${id}`, { method: "DELETE" })
+    await fetch(`${API_URL}/api/knowledge/vaults/${id}`, { method: "DELETE" }),
   );
 }
 
 export async function rescanKnowledge() {
   return handle(
-    await fetch(`${API_URL}/api/knowledge/scan`, { method: "POST" })
+    await fetch(`${API_URL}/api/knowledge/scan`, { method: "POST" }),
   );
 }
 
 export async function searchKnowledgeNotes(q) {
-  return handle(await fetch(`${API_URL}/api/knowledge/notes?q=${encodeURIComponent(q)}`));
+  return handle(
+    await fetch(`${API_URL}/api/knowledge/notes?q=${encodeURIComponent(q)}`),
+  );
 }
 
 export function parseFindings(markdown) {
