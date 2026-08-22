@@ -25,7 +25,7 @@ const RETRYABLE_CODES = new Set([
   "server",
   "empty",
 ]);
-const ABORT_CODES = new Set(["auth", "bad_request"]);
+const ABORT_CODES = new Set(["auth", "bad_request", "aborted"]);
 
 function detectCode(status, text = "") {
   const t = String(text).toLowerCase();
@@ -118,7 +118,7 @@ export class OpenAICompatibleProvider {
   }
 
   async generate(messages, opts = {}, timeoutMs = 90000) {
-    const { toolCalling = false, retries = 1 } = opts;
+    const { toolCalling = false, retries = 1, signal } = opts;
     const toolPayload = toolCalling
       ? { tools: opts.tools || [], tool_choice: "auto" }
       : {};
@@ -148,6 +148,7 @@ export class OpenAICompatibleProvider {
               }),
             },
             timeoutMs,
+            signal,
           );
           if (!res.ok) {
             const text = await res.text();
@@ -214,6 +215,13 @@ export class OpenAICompatibleProvider {
           aiLog(this.label, model, "Request completed");
           return { content, reasoningContent, toolCalls: [] };
         } catch (err) {
+          if (isAbortError(err, signal)) {
+            throw new ProviderError(
+              "aborted",
+              `Request aborted${signal?.reason ? `: ${signal.reason}` : ""}`,
+              { retryable: false, provider: this.label, model },
+            );
+          }
           const providerErr =
             err instanceof ProviderError
               ? err
@@ -464,7 +472,7 @@ export class GeminiProvider {
   }
 
   async generate(messages, opts = {}, timeoutMs = 90000) {
-    const { toolCalling = false, retries = 1 } = opts;
+    const { toolCalling = false, retries = 1, signal } = opts;
     const model = opts.model || this.model;
     if (!this.client)
       throw new ProviderError(
@@ -476,6 +484,7 @@ export class GeminiProvider {
     const config = {
       maxOutputTokens: 4096,
       temperature: 0.4,
+      ...(signal ? { abortSignal: signal } : {}),
       ...(systemInstruction ? { systemInstruction } : {}),
       ...(opts.reasoningEffort
         ? {
@@ -514,6 +523,13 @@ export class GeminiProvider {
         return out;
       } catch (err) {
         if (err instanceof ProviderError) throw err;
+        if (isAbortError(err, signal)) {
+          throw new ProviderError(
+            "aborted",
+            `Gemini request aborted${signal?.reason ? `: ${signal.reason}` : ""}`,
+            { retryable: false, provider: this.label, model },
+          );
+        }
         const code = detectGeminiError(err);
         const normalized = new ProviderError(
           code,
@@ -617,7 +633,7 @@ export class OpenRouterProvider {
   }
 
   async generate(messages, opts = {}, timeoutMs = 90000) {
-    const { toolCalling = false, retries = 1 } = opts;
+    const { toolCalling = false, retries = 1, signal } = opts;
     const model = opts.model || this.model;
     const toolPayload = toolCalling
       ? { tools: opts.tools || [], tool_choice: "auto" }
@@ -648,6 +664,7 @@ export class OpenRouterProvider {
             }),
           },
           timeoutMs,
+          signal,
         );
         if (!res.ok) {
           const text = await res.text();
@@ -691,6 +708,13 @@ export class OpenRouterProvider {
         aiLog(this.label, model, "Request completed");
         return { content, toolCalls: [] };
       } catch (err) {
+        if (isAbortError(err, signal)) {
+          throw new ProviderError(
+            "aborted",
+            `OpenRouter request aborted${signal?.reason ? `: ${signal.reason}` : ""}`,
+            { retryable: false, provider: this.label, model },
+          );
+        }
         const normalized =
           err instanceof ProviderError
             ? err
@@ -802,8 +826,18 @@ export async function withTimeout(promise, ms) {
   }
 }
 
-async function fetchWithTimeout(url, opts, ms) {
-  return withTimeout(fetch(url, opts), ms);
+async function fetchWithTimeout(url, opts, ms, signal) {
+  const init = { ...opts };
+  if (signal) init.signal = signal;
+  return withTimeout(fetch(url, init), ms);
+}
+
+function isAbortError(err, signal) {
+  return (
+    !!signal?.aborted ||
+    err?.name === "AbortError" ||
+    /abort/i.test(String(err?.message || ""))
+  );
 }
 
 const PROVIDER_NAMES = {
@@ -974,6 +1008,7 @@ export function createRouter(env = process.env, { providers = {} } = {}) {
             retries,
             model: selection?.model,
             reasoningEffort: opts.reasoningEffort,
+            signal: opts.signal,
           },
           timeoutMs,
         );

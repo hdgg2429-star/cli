@@ -8,6 +8,10 @@ const MAX_ITERATIONS = 8;
 const MAX_STALLED_ITERATIONS = 2;
 const DEFAULT_TIME_BUDGET_MS = 5 * 60 * 1000;
 
+// Commands that inspect/validate rather than change project state.
+const VALIDATION_CMD_RE =
+  /\b(?:npm (?:test|run (?:test|build|lint|typecheck|check|verify))|(?:npx\s+)?(?:tsc(?:\s+--noEmit)?|eslint|oxlint)|node --check|pytest|(?:python -m )?pytest|git (?:diff|status|show)|(?:ls|dir|cat|type|Get-ChildItem|Get-Content)\b)/i;
+
 export class AgentLoop {
   constructor({ callAI, project, memoryText, trustLevel, brainstormConfig, imageDataUrl }) {
     this.callAI = callAI;
@@ -21,9 +25,30 @@ export class AgentLoop {
 
   async run(task, opts = {}) {
     const maxIterations = opts.maxIterations || MAX_ITERATIONS;
+    // SEMANTICS: the budget is an ITERATION-START check, not a hard wall-clock
+    // guarantee. An iteration already in flight (AI call + tool execution) is
+    // allowed to finish; worst-case overrun is one full iteration. At the
+    // deadline an AbortSignal IS fired into in-flight AI calls and shell
+    // commands — providers and tools that honor it stop early; anything that
+    // ignores the signal still runs to completion.
     const timeBudgetMs = opts.timeBudgetMs ?? DEFAULT_TIME_BUDGET_MS;
     const deadline = timeBudgetMs ? Date.now() + timeBudgetMs : null;
     const onProgress = opts.onProgress || (() => {});
+
+    const controller = new AbortController();
+    let budgetTimer = null;
+    if (deadline) {
+      budgetTimer = setTimeout(() => {
+        try {
+          controller.abort(new Error("time budget exceeded"));
+        } catch {}
+      }, Math.max(0, deadline - Date.now()));
+    }
+    if (opts.signal) {
+      if (opts.signal.aborted) controller.abort(opts.signal.reason);
+      else opts.signal.addEventListener("abort", () => controller.abort(opts.signal.reason), { once: true });
+    }
+    const signal = controller.signal;
 
     this.history = [];
     let iteration = 0;
@@ -33,7 +58,13 @@ export class AgentLoop {
     let stalledIterations = 0;
     let stopReason = null;
 
+    try {
     while (iteration < maxIterations) {
+      if (signal.aborted) {
+        stopReason = opts.signal?.aborted ? "cancelled" : "time_budget_exceeded";
+        onProgress({ phase: stopReason, iteration });
+        break;
+      }
       if (deadline && Date.now() >= deadline) {
         stopReason = "time_budget_exceeded";
         onProgress({ phase: "budget_exceeded", iteration });
@@ -41,7 +72,12 @@ export class AgentLoop {
       }
 
       iteration++;
-      onProgress({ phase: "planning", iteration, task: currentTask });
+      onProgress({
+        phase: "planning",
+        iteration,
+        task: currentTask,
+        ...(deadline ? { budgetRemainingMs: Math.max(0, deadline - Date.now()) } : {}),
+      });
 
       const brain = new Brain({
         callAI: this.callAI,
@@ -52,13 +88,14 @@ export class AgentLoop {
         imageDataUrl: this.imageDataUrl,
       });
 
-      const plan = await brain.plan(currentTask);
+      // Brain.plan never throws (it falls back to the skill router).
+      const plan = await brain.plan(currentTask, { signal });
       onProgress({ phase: "planned", iteration, skill: plan.skill, confidence: plan.confidence });
 
       this.history.push({ iteration, phase: "plan", data: plan });
 
       onProgress({ phase: "executing", iteration, skill: plan.skill });
-      const result = await brain.execute(plan, currentTask);
+      const result = await brain.execute(plan, currentTask, { signal });
       lastResult = result;
 
       this.history.push({
@@ -85,8 +122,10 @@ export class AgentLoop {
       });
 
       if (observation.done) {
-        onProgress({ phase: "done", iteration, skill: result.skill });
-        return this.buildResult(result, iteration, false);
+        onProgress({ phase: "done", iteration, skill: result.skill, verified: observation.verified });
+        // Preserve the observation's verified semantics — done does NOT
+        // imply verified (e.g. informational answers are done but unverified).
+        return this.buildResult(result, iteration, false, null, observation.verified);
       }
 
       // Dynamic stop: repeated identical failure or no new evidence means
@@ -108,8 +147,20 @@ export class AgentLoop {
         break;
       }
 
-      currentTask = `${task}\n\n[Attempt ${iteration} failed verification: ${observation.reason}. Fix the actual problem — use tools to verify your work before answering.]`;
+      currentTask = `${task}\n\n[Attempt ${iteration} failed verification: ${observation.reason}. Fix the actual problem — use tools, then VERIFY your work (read back files or run a check/test) before answering.]`;
       onProgress({ phase: "replanning", iteration, reason: observation.reason });
+    }
+    } catch (err) {
+      if (signal.aborted && !opts.signal?.aborted) {
+        stopReason = "time_budget_exceeded";
+      } else if (opts.signal?.aborted) {
+        stopReason = "cancelled";
+      } else {
+        clearTimeout(budgetTimer);
+        throw err;
+      }
+    } finally {
+      clearTimeout(budgetTimer);
     }
 
     if (!stopReason) stopReason = "max_iterations";
@@ -117,7 +168,7 @@ export class AgentLoop {
     return this.buildResult(lastResult, iteration, true, stopReason);
   }
 
-  buildResult(result, iterations, incomplete, stopReason = null) {
+  buildResult(result, iterations, incomplete, stopReason = null, verified = null) {
     return {
       answer:
         (incomplete && stopReason === "no_useful_progress") || !result?.answer
@@ -128,7 +179,9 @@ export class AgentLoop {
       skill: result?.skill || "general",
       iterations,
       history: this.history,
-      verified: !incomplete,
+      // Explicit verified value wins; only fall back to !incomplete when the
+      // caller didn't provide one (incomplete results are never verified).
+      verified: verified === null ? !incomplete : verified,
       incomplete,
       stopReason,
       diagnosis: result?.diagnosis || null,
@@ -175,7 +228,8 @@ export class AgentLoop {
           reason: `${okRuns.length}/${toolRuns.length} tools succeeded but some failed (${detail}) — recover and re-verify`,
         };
       }
-      // All tools succeeded — still verify any file claims in the answer.
+      // All tools succeeded — but execution is not outcome. Verify what the
+      // run actually produced before granting "verified".
       const claims = await this.verifyClaims(ans);
       if (claims.missing.length) {
         return {
@@ -185,6 +239,73 @@ export class AgentLoop {
           reason: `Answer claims these files exist but they were not found: ${claims.missing.join(", ")}`,
         };
       }
+      // Claims we just confirmed on disk count as validation evidence.
+      if (claims.claimed.length && !claims.missing.length) {
+        return { done: true, verified: true, quality: 85 };
+      }
+
+      // Outcome check 0: a failing final command is a failing end state.
+      const lastCmdRun = [...toolRuns]
+        .reverse()
+        .find(
+          (r) =>
+            r.ok &&
+            r.tool === "execute_command" &&
+            Number.isFinite(r.exitCode),
+        );
+      if (lastCmdRun && lastCmdRun.exitCode !== 0) {
+        return {
+          done: false,
+          verified: false,
+          quality: 45,
+          reason: `Last command exited with code ${lastCmdRun.exitCode}${lastCmdRun.args?.command ? ` (${String(lastCmdRun.args.command).slice(0, 80)})` : ""} — fix before finishing`,
+        };
+      }
+
+      // Outcome check 0b: an edit we read back and found missing is hard
+      // evidence the change did not land.
+      const badEdit = toolRuns.find((r) => r.ok && r.outcome === "unverified");
+      if (badEdit) {
+        return {
+          done: false,
+          verified: false,
+          quality: 35,
+          reason: `Edit to ${badEdit.args?.path || "file"} did not land (${badEdit.outcomeReason || "read-back verification failed"}) — redo it and confirm`,
+        };
+      }
+
+      // Outcome check 1: mutations must be followed by inspection/test/diff.
+      const lastMutationIdx = this.lastIndexOf(toolRuns, (r) => this.isMutation(r));
+      if (lastMutationIdx >= 0) {
+        const validatedAfter = toolRuns
+          .slice(lastMutationIdx + 1)
+          .some((r) => this.isValidation(r));
+        if (!validatedAfter) {
+          return {
+            done: false,
+            verified: false,
+            quality: 55,
+            reason:
+              "Changes were executed but never verified afterward — read back the modified file(s), or run tests/build/diff to confirm the outcome",
+          };
+        }
+        return { done: true, verified: true, quality: 90 };
+      }
+
+      // Outcome check 2: change-claims with zero mutating tools are
+      // suspicious ("I fixed the login bug" + only npm test ran).
+      if (
+        /\b(fixed|patched|refactored|rewrote|implemented)\b/i.test(ans) &&
+        okRuns.some((r) => r.tool === "execute_command")
+      ) {
+        return {
+          done: true,
+          verified: false,
+          quality: 60,
+          note: "Answer claims code changes but no mutating tool ran — treat as unverified",
+        };
+      }
+
       return { done: true, verified: true, quality: 90 };
     }
 
@@ -279,5 +400,54 @@ export class AgentLoop {
       }
     }
     return { claimed: [...claimed], missing };
+  }
+
+  /**
+   * Did this run change project state? (modify_file always; git commit;
+   * execute_command unless it matches the validation/read-only regex)
+   */
+  isMutation(run) {
+    if (!run?.ok) return false;
+    switch (run.tool) {
+      case "modify_file":
+        return true;
+      case "git":
+        return String(run.args?.operation || "").toLowerCase() === "commit";
+      case "execute_command": {
+        const cmd = String(run.args?.command || "");
+        if (!cmd) return false;
+        return !VALIDATION_CMD_RE.test(cmd);
+      }
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * Does this run produce evidence about the outcome? (inspection, tests,
+   * build/lint checks, read-backs, diffs)
+   */
+  isValidation(run) {
+    if (!run?.ok) return false;
+    switch (run.tool) {
+      case "read_file":
+      case "search_files":
+      case "scan_project":
+      case "analyze_image":
+        return true;
+      case "git":
+        return /^(diff|status|show)$/i.test(String(run.args?.operation || ""));
+      case "execute_command":
+        return VALIDATION_CMD_RE.test(String(run.args?.command || ""));
+      default:
+        return false;
+    }
+  }
+
+  lastIndexOf(arr, predicate) {
+    for (let i = arr.length - 1; i >= 0; i--) {
+      if (predicate(arr[i], i)) return i;
+    }
+    return -1;
   }
 }

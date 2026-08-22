@@ -72,7 +72,7 @@ export class Brain {
     this.imageDataUrl = imageDataUrl;
   }
 
-  async plan(task) {
+  async plan(task, { signal } = {}) {
     const skills = listSkills();
     const context = {
       project: this.project,
@@ -94,13 +94,16 @@ ${this.memoryText ? `Memory available: yes (${this.memoryText.length} chars)` : 
 `;
 
     try {
-      const result = await this.callAI([
-        { role: "system", content: PLANNING_SYSTEM },
-        {
-          role: "user",
-          content: `Task: ${task}\n\nContext:\n${planningContext}`,
-        },
-      ]);
+      const result = await this.callAI(
+        [
+          { role: "system", content: PLANNING_SYSTEM },
+          {
+            role: "user",
+            content: `Task: ${task}\n\nContext:\n${planningContext}`,
+          },
+        ],
+        { signal },
+      );
 
       const plan = this.parseJson(result.content);
 
@@ -112,6 +115,8 @@ ${this.memoryText ? `Memory available: yes (${this.memoryText.length} chars)` : 
 
       return plan;
     } catch (err) {
+      // Don't swallow cancellation — surface it to the caller.
+      if (signal?.aborted) throw err;
       console.log(
         `[brain] Planning failed, using router fallback: ${err.message}`,
       );
@@ -128,7 +133,7 @@ ${this.memoryText ? `Memory available: yes (${this.memoryText.length} chars)` : 
     }
   }
 
-  async execute(plan, task) {
+  async execute(plan, task, { signal } = {}) {
     const SkillClass = plan._routedSkill;
 
     if (SkillClass) {
@@ -144,14 +149,15 @@ ${this.memoryText ? `Memory available: yes (${this.memoryText.length} chars)` : 
         brainstormConfig: this.brainstormConfig,
         imageDataUrl: this.imageDataUrl,
         relevantFiles: this.project ? [] : [],
+        signal,
       });
     }
 
     console.log(`[brain] No skill matched, using general execution`);
-    return this.generalExecute(task, plan);
+    return this.generalExecute(task, plan, { signal });
   }
 
-  async generalExecute(task, plan) {
+  async generalExecute(task, plan, { signal } = {}) {
     const system = isCasualTask(task)
       ? `You are Hermes, a friendly AI assistant. Reply directly to this simple conversational message in 1-3 sentences. Do not use headings or bullet lists. Answer in plain language (Taglish is fine). Never use emojis.
 Never claim you created files or did work — just chat.
@@ -185,10 +191,13 @@ Trust level: ${this.trustLevel || 1}.
 ${this.project ? `The user has attached a project. Here is its structure:\n\nProject: ${this.project.name} (${this.project.path})\n\nUse these files to give a real answer. Reference exact file paths when possible. If the user wants you to CREATE files, explain you need the coding skill: suggest using /code <task> or ensure project is connected.` : "The user has not attached a project. If they want files created, tell them to connect a project first with /connect. Then provide code as suggestion."}
 `;
 
-    const result = await this.callAI([
-      { role: "system", content: system },
-      { role: "user", content: task },
-    ]);
+    const result = await this.callAI(
+      [
+        { role: "system", content: system },
+        { role: "user", content: task },
+      ],
+      { signal },
+    );
 
     const answer = result.content || "";
     const { steps, findings } = this.parseSteps(answer);
@@ -198,6 +207,7 @@ ${this.project ? `The user has attached a project. Here is its structure:\n\nPro
       steps,
       findings,
       skill: "general",
+      toolRuns: [],
     };
   }
 

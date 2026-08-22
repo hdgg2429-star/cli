@@ -114,17 +114,53 @@ export const toolRegistry = new ToolRegistry();
 
                                                                
 
-function runCommand(command, cwd) {
+function runCommand(command, cwd, signal) {
   return new Promise((resolve) => {
-    exec(command, { cwd, timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
-      resolve({
-        exitCode: err ? err.code ?? 1 : 0,
-        timedOut: !!err?.killed,
-        stdout: String(stdout || "").slice(0, 20000),
-        stderr: String(stderr || "").slice(0, 5000),
-      });
-    });
+    const child = exec(
+      command,
+      { cwd, timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true },
+      (err, stdout, stderr) => {
+        resolve({
+          exitCode: err ? err.code ?? 1 : 0,
+          timedOut: !!err?.killed,
+          stdout: String(stdout || "").slice(0, 20000),
+          stderr: String(stderr || "").slice(0, 5000),
+        });
+      },
+    );
+    if (signal) {
+      const onAbort = () => {
+        try { child.kill(); } catch {}
+      };
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    }
   });
+}
+
+/**
+ * Outcome verification for file edits: confirm the expected content actually
+ * landed on disk. Returns { ok, reason }.
+ */
+export async function verifyFileState(project, rel, { contains, notContains } = {}) {
+  const abs = rel ? resolveSafe(project?.path || "", String(rel)) : null;
+  if (!abs) return { ok: false, reason: "Invalid path" };
+  let content;
+  try {
+    const st = await fs.stat(abs);
+    if (!st.isFile()) return { ok: false, reason: "Not a regular file" };
+    if (st.size > MAX_READ_SIZE) return { ok: true, note: "File too large to content-verify; existence confirmed" };
+    content = await fs.readFile(abs, "utf-8");
+  } catch (err) {
+    return { ok: false, reason: err.code === "ENOENT" ? "File does not exist" : String(err.message).slice(0, 120) };
+  }
+  if (contains && !content.includes(contains)) {
+    return { ok: false, reason: "Expected new content not found after edit" };
+  }
+  if (notContains && notContains.length > 0 && content.includes(notContains)) {
+    return { ok: false, reason: "Old content still present after edit" };
+  }
+  return { ok: true };
 }
 
 function resolveSafe(root, rel) {
@@ -488,10 +524,10 @@ export function registerBuiltinTools() {
     requiresProject: true,
     riskLevel: "medium",
     category: "system",
-    execute: async (args, { project }) => {
+    execute: async (args, { project, ctx }) => {
       const command = String(args.command || "").trim();
       if (!command) throw new Error('execute_command requires a "command" argument');
-      const result = await runCommand(command, project.path);
+      const result = await runCommand(command, project.path, ctx?.signal);
       return { command, ...result };
     },
   });
@@ -503,7 +539,7 @@ export function registerBuiltinTools() {
     requiresProject: true,
     riskLevel: "medium",
     category: "system",
-    execute: async (args, { project }) => {
+    execute: async (args, { project, ctx }) => {
       const op = String(args.operation || args.command || "").trim();
       if (!op) throw new Error('git requires an "operation" (status, diff, log, branch, show, commit)');
       const allowedOps = new Set(["status", "diff", "log", "branch", "show", "commit"]);
@@ -519,7 +555,7 @@ export function registerBuiltinTools() {
         if (!msg) throw new Error('git commit requires a "message"');
         cmd += ` commit -m ${JSON.stringify(msg)}`;
       }
-      const result = await runCommand(cmd, project.path);
+      const result = await runCommand(cmd, project.path, ctx?.signal);
       return { operation: op, ...result };
     },
   });

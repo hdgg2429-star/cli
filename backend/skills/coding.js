@@ -1,5 +1,5 @@
 import { BaseSkill } from "./base.js";
-import { toolRegistry, executeTool } from "../tools/index.js";
+import { toolRegistry, executeTool, verifyFileState } from "../tools/index.js";
 
 export class CodingSkill extends BaseSkill {
   static name = "coding";
@@ -51,7 +51,7 @@ export class CodingSkill extends BaseSkill {
   }
 
   async execute(task, context) {
-    const { callAI, project, memoryText, trustLevel } = context;
+    const { callAI, project, memoryText, trustLevel, signal } = context;
 
     // If no project attached, don't hallucinate - tell user to connect
     if (!project) {
@@ -108,20 +108,36 @@ Project: ${project.name} (${project.path})
     let lastAnswer = "";
     const toolRuns = [];
     for (let loop = 0; loop < 6; loop++) {
-      const result = await callAI(messages, { toolCalling: true, tools });
+      const result = await callAI(messages, { toolCalling: true, tools, signal });
       lastAnswer = result.content || "";
       const calls = result.toolCalls || [];
       if (!calls.length) break;
       // Execute first tool call only per spec (one at a time)
       const call = calls[0];
       try {
-        const toolResult = await executeTool(call.name, call.args, { project, ctx: { callAI, project } });
-        toolRuns.push({
+        const toolResult = await executeTool(call.name, call.args, { project, ctx: { callAI, project, signal } });
+        const run = {
           tool: call.name,
           ok: true,
           args: this.summarizeArgs(call.args),
           result: typeof toolResult === "object" ? { ...toolResult, content: undefined } : { value: String(toolResult).slice(0, 200) },
-        });
+        };
+        // Outcome verification: confirm the effect actually happened.
+        if (call.name === "modify_file") {
+          const v = await verifyFileState(project, call.args?.path, {
+            contains: String(call.args?.to ?? ""),
+            notContains: String(call.args?.from ?? ""),
+          });
+          if (v.ok) run.outcome = "confirmed";
+          else {
+            run.outcome = "unverified";
+            run.outcomeReason = v.reason;
+          }
+        }
+        if (call.name === "execute_command" && Number.isFinite(toolResult?.exitCode)) {
+          run.exitCode = toolResult.exitCode;
+        }
+        toolRuns.push(run);
         messages.push({
           role: "assistant",
           content: lastAnswer,
