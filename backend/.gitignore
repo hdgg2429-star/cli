@@ -1,3 +1,6 @@
 node_modules/
 /data
 .env.example
+/landing-3d
+/login-page
+/landing

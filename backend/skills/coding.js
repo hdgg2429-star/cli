@@ -62,7 +62,7 @@ export class CodingSkill extends BaseSkill {
       ]);
       const answer = result.content || "";
       const { steps, findings } = this.parseSteps(answer);
-      return { answer, steps, findings, skill: "coding" };
+      return { answer, steps, findings, skill: "coding", toolRuns: [] };
     }
 
     const system = `You are Hermes, an AI developer assistant running the CODING skill. You MUST use tools to do real work — never hallucinate.
@@ -106,6 +106,7 @@ Project: ${project.name} (${project.path})
     ];
 
     let lastAnswer = "";
+    const toolRuns = [];
     for (let loop = 0; loop < 6; loop++) {
       const result = await callAI(messages, { toolCalling: true, tools });
       lastAnswer = result.content || "";
@@ -115,6 +116,12 @@ Project: ${project.name} (${project.path})
       const call = calls[0];
       try {
         const toolResult = await executeTool(call.name, call.args, { project, ctx: { callAI, project } });
+        toolRuns.push({
+          tool: call.name,
+          ok: true,
+          args: this.summarizeArgs(call.args),
+          result: typeof toolResult === "object" ? { ...toolResult, content: undefined } : { value: String(toolResult).slice(0, 200) },
+        });
         messages.push({
           role: "assistant",
           content: lastAnswer,
@@ -122,6 +129,7 @@ Project: ${project.name} (${project.path})
         });
         messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(toolResult) });
       } catch (err) {
+        toolRuns.push({ tool: call.name, ok: false, args: this.summarizeArgs(call.args), error: err.message });
         messages.push({
           role: "assistant",
           content: lastAnswer,
@@ -140,7 +148,18 @@ Project: ${project.name} (${project.path})
       steps,
       findings,
       skill: "coding",
+      toolRuns,
     };
+  }
+
+  summarizeArgs(args) {
+    if (!args || typeof args !== "object") return {};
+    const keep = ["path", "query", "command", "operation"];
+    const out = {};
+    for (const k of keep) {
+      if (args[k] !== undefined) out[k] = String(args[k]).slice(0, 120);
+    }
+    return out;
   }
 
   parseSteps(markdown) {

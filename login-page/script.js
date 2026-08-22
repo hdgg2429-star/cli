@@ -13,6 +13,15 @@ const rememberMe = document.getElementById('rememberMe');
 const DEMO_USER = 'admin';
 const DEMO_PASS = 'password123';
 const REMEMBER_KEY = 'hermesLoginRemember';
+const SESSION_KEY = 'hermesSession';
+
+// If already logged in, go straight to dashboard
+try {
+  const sess = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
+  if (sess && sess.loggedIn) {
+    window.location.replace('dashboard.html');
+  }
+} catch {}
 
 // Restore remembered username
 const remembered = localStorage.getItem(REMEMBER_KEY);
@@ -91,10 +100,16 @@ form.addEventListener('submit', (e) => {
         localStorage.removeItem(REMEMBER_KEY);
       }
 
-      showMessage('Login successful! Welcome back, ' + username + '.', 'success');
-      form.reset();
-      if (shouldRemember) rememberMe.checked = true;
-      setLoading(false);
+      // Save session and redirect to dashboard
+      localStorage.setItem(SESSION_KEY, JSON.stringify({
+        username,
+        loggedIn: true,
+        loginAt: Date.now()
+      }));
+      showMessage('Login successful! Redirecting to dashboard...', 'success');
+      setTimeout(() => {
+        window.location.href = 'dashboard.html';
+      }, 500);
     } else {
       showMessage('Invalid username or password. Try admin / password123.', 'error');
       form.classList.add('shake');

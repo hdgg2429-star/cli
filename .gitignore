@@ -1,0 +1,10 @@
+# Local/static pages not meant for version control
+/landing
+/landing-3d
+/login-page
+
+# Keep backend-generated local data ignored too
+/backend/node_modules/
+/backend/data/
+/backend/.env.example
+/backend/.env

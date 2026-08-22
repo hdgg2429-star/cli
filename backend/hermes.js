@@ -54,7 +54,9 @@ export async function processTask(task, context = {}) {
     callAI,
     brainstormConfig = null,
     imageDataUrl = null,
-    useAgentLoop = false,
+    useAgentLoop, // true = force agent loop, false = force direct Brain, undefined = auto
+    maxIterations,
+    timeBudgetMs,
   } = context;
 
   if (!callAI) throw new Error("callAI function is required");
@@ -68,17 +70,23 @@ export async function processTask(task, context = {}) {
     imageDataUrl,
   };
 
-                                                      
-  if (useAgentLoop) {
+  // AUTO mode: tasks the router maps to a tool-using skill go through the
+  // AgentLoop (plan → execute → verify). Simple queries and chat stay on the
+  // direct Brain path so they don't pay iteration overhead.
+  const wantsLoop =
+    typeof useAgentLoop === "boolean"
+      ? useAgentLoop
+      : needsTools(task, { project, memoryText, trustLevel });
+
+  if (wantsLoop) {
     const agent = new AgentLoop(fullContext);
     return agent.run(task, {
-      onProgress: (progress) => {
-                                                       
-      },
+      maxIterations,
+      timeBudgetMs,
+      onProgress: (progress) => {},
     });
   }
 
-                                        
   const brain = new Brain(fullContext);
   const plan = await brain.plan(task);
   const result = await brain.execute(plan, task);
@@ -87,6 +95,15 @@ export async function processTask(task, context = {}) {
     ...result,
     plan,
   };
+}
+
+function needsTools(task, routeContext) {
+  try {
+    const routed = routeTask(task, routeContext);
+    return !!(routed?.skill && (routed.skill.tools || []).length > 0);
+  } catch {
+    return false;
+  }
 }
 
    

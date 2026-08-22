@@ -487,16 +487,6 @@ export class GeminiProvider {
             },
           }
         : {}),
-      ...(opts.reasoningEffort
-        ? {
-            thinkingConfig: {
-              thinkingLevel:
-                opts.reasoningEffort === "max"
-                  ? "high"
-                  : opts.reasoningEffort,
-            },
-          }
-        : {}),
       ...(toolCalling && opts.tools?.length
         ? {
             tools: [

@@ -73,7 +73,8 @@ export function registerSkillRoutes(app, { readJson, EXPERIMENTS_FILE, PROJECTS_
         memoryText,
         trustLevel,
         callAI: (messages, opts) => getAiRouter().generate(messages, opts),
-        useAgentLoop: useAgentLoop || false,
+        // undefined = auto (agent loop for tool-requiring tasks, direct Brain otherwise)
+        useAgentLoop: typeof useAgentLoop === "boolean" ? useAgentLoop : undefined,
       });
 
       res.json({
@@ -84,6 +85,9 @@ export function registerSkillRoutes(app, { readJson, EXPERIMENTS_FILE, PROJECTS_
         skill: result.skill,
         plan: result.plan || null,
         iterations: result.iterations || 1,
+        verified: result.verified ?? null,
+        incomplete: result.incomplete ?? false,
+        stopReason: result.stopReason || null,
       });
     } catch (err) {
       res.status(500).json({ error: err.message });
