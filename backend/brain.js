@@ -48,7 +48,9 @@ function isCasualTask(task) {
   const text = String(task || "")
     .trim()
     .toLowerCase();
-  return /^(hi|hello|hey|yo|yoo|kamusta|kumusta|halo|good (morning|afternoon|evening)|salamat|thanks|thank you|who are you|what can you do|how are you|i don't know|idk|go)[?!. ,]*$/i.test(
+  // Allow single char or very short fragments to be treated as casual to avoid hallucinations
+  if (text.length <= 2) return true;
+  return /^(hi|hello|hey|yo|yoo|kamusta|kumusta|halo|good (morning|afternoon|evening)|salamat|thanks|thank you|who are you|what can you do|how are you|i don't know|idk|go|a|gawa|gawin|haa|hahaha)[?!. ,]*$/i.test(
     text,
   );
 }
@@ -152,11 +154,14 @@ ${this.memoryText ? `Memory available: yes (${this.memoryText.length} chars)` : 
   async generalExecute(task, plan) {
     const system = isCasualTask(task)
       ? `You are Hermes, a friendly AI assistant. Reply directly to this simple conversational message in 1-3 sentences. Do not use headings or bullet lists. Answer in plain language (Taglish is fine). Never use emojis.
+Never claim you created files or did work — just chat.
 
 ${this.memoryText ? `Memory (from past sessions — use this):\n${this.memoryText}\n` : ""}
 Trust level: ${this.trustLevel || 1}.
 `
       : `You are Hermes, an AI developer assistant. The user has a task for you.
+
+CRITICAL: NO FAKE COMPLETION — never say "Ginagawa ko na", "Done", "Created" unless you actually used tools and verified. For file creation tasks, if you are in general mode (no coding skill), do NOT claim you created files. Provide the code as a suggestion and tell the user which skill or /code command to use for actual file creation.
 
 Respond EXACTLY in this structure — the sections and labels are parsed automatically:
 
@@ -177,7 +182,7 @@ Respond EXACTLY in this structure — the sections and labels are parsed automat
 ${this.memoryText ? `Memory (from past sessions — use this):\n${this.memoryText}\n` : ""}
 Trust level: ${this.trustLevel || 1}.
 
-${this.project ? `The user has attached a project. Here is its structure:\n\nProject: ${this.project.name} (${this.project.path})\n\nUse these files to give a real answer. Reference exact file paths when possible.` : "The user has not attached a project. Answer based on your knowledge."}
+${this.project ? `The user has attached a project. Here is its structure:\n\nProject: ${this.project.name} (${this.project.path})\n\nUse these files to give a real answer. Reference exact file paths when possible. If the user wants you to CREATE files, explain you need the coding skill: suggest using /code <task> or ensure project is connected.` : "The user has not attached a project. If they want files created, tell them to connect a project first with /connect. Then provide code as suggestion."}
 `;
 
     const result = await this.callAI([

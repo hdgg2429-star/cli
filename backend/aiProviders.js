@@ -55,6 +55,7 @@ function aiLog(provider, model, msg, extra) {
 
 function parseToolArgs(s) {
   if (!s) return {};
+  if (typeof s === "object") return s;
   try {
     return JSON.parse(s);
   } catch {
@@ -74,22 +75,32 @@ function normalizeToolCalls(nativeCalls) {
   if (!nativeCalls?.length) return [];
   return nativeCalls.map((c) => ({
     id: c.id || `call_${Math.random().toString(36).slice(2, 10)}`,
-    name: String(c.function?.name || ""),
-    args: parseToolArgs(c.function?.arguments),
+    name: String(c.function?.name || c.name || ""),
+    args: parseToolArgs(
+      c.function?.arguments ??
+        c.function?.parameters ??
+        c.arguments ??
+        c.parameters ??
+        c.args,
+    ),
   }));
 }
 
 export class OpenAICompatibleProvider {
-  constructor(env = {}) {
-    this.id = "openai";
-    this.label = "OpenAI-compatible";
-    this.baseUrl = (env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(
+  constructor(env = {}, config = {}) {
+    const prefix = config.prefix || "OPENAI";
+    this.envPrefix = prefix;
+    this.id = config.id || "openai";
+    this.label = config.label || "OpenAI-compatible";
+    this.baseUrl = (
+      env[`${prefix}_BASE_URL`] || config.defaultBaseUrl || "https://api.openai.com/v1"
+    ).replace(
       /\/$/,
       "",
     );
-    this.apiKey = env.OPENAI_API_KEY || "";
-    this.model = env.OPENAI_MODEL || "gpt-4o-mini";
-    this.fallbacks = (env.OPENAI_FALLBACK_MODELS || "")
+    this.apiKey = env[`${prefix}_API_KEY`] || "";
+    this.model = env[`${prefix}_MODEL`] || config.defaultModel || "gpt-4o-mini";
+    this.fallbacks = (env[`${prefix}_FALLBACK_MODELS`] || "")
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
@@ -102,7 +113,7 @@ export class OpenAICompatibleProvider {
       ? { available: true, reason: "" }
       : {
           available: false,
-          reason: "OPENAI_API_KEY is not set in backend/.env",
+          reason: `${this.envPrefix}_API_KEY is not set in backend/.env`,
         };
   }
 
@@ -307,6 +318,30 @@ export class OpenAICompatibleProvider {
   }
 }
 
+export class BaiProvider extends OpenAICompatibleProvider {
+  constructor(env = {}) {
+    super(env, {
+      id: "bai",
+      label: "B.AI-compatible",
+      prefix: "BAI",
+      defaultBaseUrl: "https://api.b.ai/v1",
+      defaultModel: "deepseek-v4-flash",
+    });
+  }
+}
+
+export class OpenCodeZenProvider extends OpenAICompatibleProvider {
+  constructor(env = {}) {
+    super(env, {
+      id: "opencode",
+      label: "OpenCode Zen",
+      prefix: "OPENCODE",
+      defaultBaseUrl: "https://opencode.ai/zen/v1",
+      defaultModel: "deepseek-v4-flash",
+    });
+  }
+}
+
 function dataUrlToInlineData(url) {
   const m = String(url || "").match(/^data:([^;]+);base64,(.+)$/s);
   if (!m) return null;
@@ -442,6 +477,26 @@ export class GeminiProvider {
       maxOutputTokens: 4096,
       temperature: 0.4,
       ...(systemInstruction ? { systemInstruction } : {}),
+      ...(opts.reasoningEffort
+        ? {
+            thinkingConfig: {
+              thinkingLevel:
+                opts.reasoningEffort === "max"
+                  ? "high"
+                  : opts.reasoningEffort,
+            },
+          }
+        : {}),
+      ...(opts.reasoningEffort
+        ? {
+            thinkingConfig: {
+              thinkingLevel:
+                opts.reasoningEffort === "max"
+                  ? "high"
+                  : opts.reasoningEffort,
+            },
+          }
+        : {}),
       ...(toolCalling && opts.tools?.length
         ? {
             tools: [
@@ -596,6 +651,9 @@ export class OpenRouterProvider {
               messages,
               temperature: 0.4,
               max_tokens: 4096,
+              ...(opts.reasoningEffort
+                ? { reasoning: { effort: opts.reasoningEffort } }
+                : {}),
               ...toolPayload,
             }),
           },
@@ -690,6 +748,9 @@ export class OpenRouterProvider {
           temperature: 0.4,
           max_tokens: 4096,
           stream: true,
+          ...(opts.reasoningEffort
+            ? { reasoning: { effort: opts.reasoningEffort } }
+            : {}),
         }),
       },
       timeoutMs,
@@ -757,6 +818,8 @@ async function fetchWithTimeout(url, opts, ms) {
 
 const PROVIDER_NAMES = {
   openai: OpenAICompatibleProvider,
+  bai: BaiProvider,
+  opencode: OpenCodeZenProvider,
   gemini: GeminiProvider,
   openrouter: OpenRouterProvider,
 };
@@ -920,6 +983,7 @@ export function createRouter(env = process.env, { providers = {} } = {}) {
             tools: opts.tools || [],
             retries,
             model: selection?.model,
+            reasoningEffort: opts.reasoningEffort,
           },
           timeoutMs,
         );
@@ -975,7 +1039,10 @@ export function createRouter(env = process.env, { providers = {} } = {}) {
       try {
         yield* provider.generateStream(
           messages,
-          { model: selection?.model },
+          {
+            model: selection?.model,
+            reasoningEffort: opts.reasoningEffort,
+          },
           timeoutMs,
         );
         return;

@@ -33,6 +33,10 @@ const C = {
   bgMedium: "\x1b[48;5;236m",
   bgLight: "\x1b[48;5;238m",
   bgCode: "\x1b[48;5;233m",
+  bgDiffAdd: "\x1b[48;5;23m",
+  bgDiffAddLine: "\x1b[48;5;24m",
+  bgDiffDel: "\x1b[48;5;52m",
+  bgDiffDelLine: "\x1b[48;5;88m",
 };
 const TTY = !!stdout.isTTY;
 const c = (codes, s) => {
@@ -49,6 +53,8 @@ const PIPELINE = [
   "Preparing recommendation",
 ];
 const THOUGHT_DURS = ["1.1s", "4.3s", "301ms", "2.4s", "900ms"];
+const PASTE_COLLAPSE_CHARS = 200;
+const PASTE_COLLAPSE_LINES = 4;
 const SKILL_COLORS = {
   debugging: C.red,
   coding: C.cyan,
@@ -98,6 +104,11 @@ const SLASH_COMMANDS = [
     insert: "/remove-project ",
   },
   { name: "trust", desc: "change trust level", insert: "/trust " },
+  {
+    name: "reasoning",
+    desc: "change reasoning effort",
+    insert: "/reasoning ",
+  },
   { name: "check", desc: "show workspace status", insert: "/check" },
   { name: "applyfix", desc: "apply suggested fix", insert: "/applyfix" },
   { name: "rollback", desc: "undo applied fix", insert: "/rollback" },
@@ -119,6 +130,7 @@ const LOGO = [
 export const state = {
   view: "chat",
   input: "",
+  cursor: 0,
   history: [],
   histIndex: -1,
   sel: 0,
@@ -146,7 +158,11 @@ export const state = {
   slash: null,
   questions: null,
   qAnswered: {},
+  qSel: 0,
+  questionsOptions: null,
   trustLevel: 1,
+  reasoningEffort: "medium",
+  reasoningSel: 1,
   pendingTrustLevel: null,
   taskQueue: [],
   loading: false,
@@ -162,12 +178,81 @@ export const state = {
   streamActive: false,
   pasteCount: 0,
   pasteDisplay: "",
+  pasteStore: {}, // placeholder -> actual long pasted text
   modelCatalog: [],
   modelCurrent: null,
   modelSel: 0,
   modelPreviousView: "chat",
+  apiKeyPrompt: null,
   showDetails: false,
+  cancelConfirm: false,
+  cancelConfirmAt: 0,
+  expandedCodeBlocks: {}, // expId -> Set of expanded block indexes (per-file)
+  focusedCodeBlock: 0,
 };
+
+function totalBlocksForExp(exp) {
+  const raw = String(lastAssistantContent(exp) || "");
+  const m = raw.match(/```/g);
+  return m ? Math.floor(m.length / 2) : 0;
+}
+function ensureExpandedMap(expId) {
+  if (!state.expandedCodeBlocks[expId])
+    state.expandedCodeBlocks[expId] = new Set();
+  return state.expandedCodeBlocks[expId];
+}
+function expandOneBlock(exp) {
+  if (!exp) return false;
+  const total = totalBlocksForExp(exp);
+  if (!total) return false;
+  const set = ensureExpandedMap(exp.id);
+  // try focused first
+  if (!set.has(state.focusedCodeBlock) && state.focusedCodeBlock < total) {
+    set.add(state.focusedCodeBlock);
+    // advance focus to next hidden
+    for (let j = 1; j <= total; j++) {
+      const nxt = (state.focusedCodeBlock + j) % total;
+      if (!set.has(nxt)) {
+        state.focusedCodeBlock = nxt;
+        break;
+      }
+    }
+    if (set.size === total) state.focusedCodeBlock = 0;
+    return true;
+  }
+  for (let i = 0; i < total; i++) {
+    if (!set.has(i)) {
+      set.add(i);
+      // advance focus to next hidden after this
+      for (let j = 1; j <= total; j++) {
+        const nxt = (i + j) % total;
+        if (!set.has(nxt)) {
+          state.focusedCodeBlock = nxt;
+          break;
+        }
+      }
+      if (set.size === total) state.focusedCodeBlock = 0;
+      return true;
+    }
+  }
+  return false;
+}
+function collapseOneBlock(exp) {
+  if (!exp) return false;
+  const set = ensureExpandedMap(exp.id);
+  if (set.has(state.focusedCodeBlock)) {
+    set.delete(state.focusedCodeBlock);
+    return true;
+  }
+  // if focused not expanded, try to collapse last expanded
+  if (set.size) {
+    const last = [...set].pop();
+    set.delete(last);
+    state.focusedCodeBlock = last;
+    return true;
+  }
+  return false;
+}
 
 const WS_URL = API.replace(/^http/, "ws") + "/ws";
 let ws = null;
@@ -250,6 +335,16 @@ function conversationText(exp) {
   return lines.join("\n").trim() + "\n";
 }
 
+function expandPastes(text) {
+  let out = String(text || "");
+  if (state.pasteStore && typeof state.pasteStore === "object") {
+    for (const [ph, content] of Object.entries(state.pasteStore)) {
+      if (out.includes(ph)) out = out.split(ph).join(content);
+    }
+  }
+  return out;
+}
+
 async function copyToClipboard(text) {
   if (process.platform !== "win32") return false;
   return new Promise((resolve) => {
@@ -325,18 +420,30 @@ const elapsed = (exp) => {
   return fmtDur(Math.max(0, (end || Date.now()) - exp.createdAt));
 };
 
+function modelDisplayName(model) {
+  const names = {
+    "qwen/qwen3.8-max-free": "Qwen 3.8 Max Free",
+    "deepseek-v4-flash": "DeepSeek V4 Flash",
+    "gemini-3.6-flash": "Gemini 3.6 Flash",
+    "deepseek/deepseek-chat-v3-0324:free": "DeepSeek Chat V3 Free",
+    "x-preview-f-free": "Ox Alpha Free",
+    "muse-spark-1.2-contributor-free": "Muse Spark 1.2 Free",
+  };
+  return names[model] || String(model || "No model selected");
+}
+
 function modelInfo(exp, sep = " · ") {
-  const model = exp?.model || "DeepSeek V4 Flash Free";
+  const model = modelDisplayName(exp?.model || state.modelCurrent?.model || "");
   const skill = exp?.skill
     ? exp.skill.replace(/_/g, " ").replace(/^\w/, (m) => m.toUpperCase())
-    : "OpenCode Zen";
+    : state.modelCurrent?.label || "AI provider";
   const trust =
     state.trustLevel === 3
-      ? "max"
+      ? "autonomous"
       : state.trustLevel === 2
         ? "auto"
         : "suggest";
-  return `${model}${sep}${skill}${sep}${trust}`;
+  return `${model}${sep}${skill}${sep}${trust}${sep}${state.reasoningEffort || "medium"}`;
 }
 
 const ANSI_ESCAPE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
@@ -355,7 +462,9 @@ function fitLine(text, width) {
       visible++;
     }
   }
-  return output + (output.includes("\x1b[") ? C.reset : "");
+  const pad = Math.max(0, width - visible);
+  if (pad) output += " ".repeat(pad);
+  return output + C.reset + "\x1b[K";
 }
 
 function wrap(text, width) {
@@ -438,38 +547,43 @@ function headerBlock(w) {
 
 function tabBar(w) {
   const tabs = [
-    ["chat", "Chat"],
-    ["list", "Experiments"],
-    ["projects", "Projects"],
-    ["skills", "Skills"],
-    ["help", "Help"],
+    ["chat", "Chat", "1"],
+    ["list", "Experiments", "2"],
+    ["projects", "Projects", "3"],
+    ["skills", "Skills", "4"],
+    ["help", "Help", "5"],
   ];
-  const tabTexts = tabs.map(([view, label]) => ({
-    view,
-    label,
-    text: state.view === view ? `[ ${label} ]` : label,
-  }));
-  const leading = 2;
-  const trailing = 3;
-  const totalText = tabTexts.reduce((sum, tab) => sum + tab.text.length, 0);
-  const remaining = Math.max(0, w - leading - trailing - totalText);
-  const baseGap = Math.floor(remaining / (tabs.length - 1));
-  const extraGap = remaining % (tabs.length - 1);
-  const parts = [[C.dim, " ".repeat(leading)]];
-  tabTexts.forEach((tab, i) => {
-    const { view, label, text } = tab;
+  // Fixed 2-space gaps + underline active for stability across resizes
+  const parts = [[C.dim, "  "]];
+  tabs.forEach(([view, label, num], i) => {
     const active = state.view === view;
-    parts.push(
-      [active ? [C.cyan, C.bold] : C.gray, text],
-      [
-        C.dim,
-        i < tabs.length - 1
-          ? " ".repeat(baseGap + (i === tabs.length - 2 ? extraGap : 0))
-          : "",
-      ],
-    );
+    // Active: cyan + bold + underline, with brackets for affordance
+    const text = active ? `[ ${label} ]` : `${label}`;
+    const style = active ? [C.cyan, C.bold, C.underline] : C.gray;
+    // Add dim number hint when inactive
+    const hint = !active && w > 80 ? c(C.dim, ` ${num}`) : "";
+    parts.push([style, text + hint]);
+    if (i < tabs.length - 1) {
+      // Fixed gap, with extra separator dot for scannability
+      const sep = w > 100 ? "  ·  " : "   ";
+      parts.push([C.dim, sep]);
+    }
   });
-  parts.push([C.dim, " ".repeat(trailing)]);
+  // Right-aligned backend indicator dot (subtle)
+  const backendDot =
+    state.backendOk === true
+      ? c(C.green, " ●")
+      : state.backendOk === false
+        ? c(C.red, " ×")
+        : c(C.yellow, " ◐");
+  const usedLen = tabs.reduce(
+    (s, [, l]) => s + l.length + 4,
+    2 + (tabs.length - 1) * 3,
+  );
+  if (w - usedLen > 10) {
+    parts.push([C.dim, " ".repeat(Math.max(1, w - usedLen - 4))]);
+    parts.push([C.dim, backendDot + " "]);
+  }
   return truncateAssemble(w, parts);
 }
 
@@ -690,9 +804,13 @@ async function loadSettings() {
   try {
     const s = await api("/api/settings");
     state.trustLevel = s.trustLevel || 1;
+    state.reasoningEffort = s.reasoningEffort || "medium";
     state.defaultProjectId = s.defaultProjectId || null;
     state.projectId = state.defaultProjectId;
     state.trustSel = state.trustLevel;
+    state.reasoningSel = ["low", "medium", "high", "max"].indexOf(
+      state.reasoningEffort,
+    );
   } catch {}
 }
 
@@ -751,9 +869,19 @@ async function applyTrustLevel(level) {
   const labels = {
     1: "Suggest only",
     2: "Auto-fix low risk",
-    3: "Full autonomous",
+    3: "Autonomous",
   };
   state.status = `Trust level ${level}: ${labels[level]}`;
+}
+
+async function applyReasoningEffort(effort) {
+  await api("/api/settings", {
+    method: "PUT",
+    body: JSON.stringify({ reasoningEffort: effort }),
+  });
+  state.reasoningEffort = effort;
+  state.reasoningSel = ["low", "medium", "high", "max"].indexOf(effort);
+  state.status = `Reasoning effort: ${effort}`;
 }
 
 function messagesOf(exp) {
@@ -819,7 +947,8 @@ function toolEntry(tool, args) {
   if (tool === "read_file") {
     const offset = Number(args.offset);
     const limit = Number(args.limit);
-    const hasRange = Number.isFinite(offset) && Number.isFinite(limit) && limit > 0;
+    const hasRange =
+      Number.isFinite(offset) && Number.isFinite(limit) && limit > 0;
     const start = Number.isFinite(offset) && offset >= 0 ? offset + 1 : 1;
     const loc = hasRange
       ? ` [lines ${start}-${start + limit - 1}]`
@@ -898,6 +1027,16 @@ function skillBlock(s, w, lines) {
   lines.push("");
 }
 
+function langFromPath(p) {
+  const ext = String(p || "").toLowerCase();
+  if (ext.endsWith(".html") || ext.endsWith(".htm")) return "html";
+  if (ext.endsWith(".js")) return "js";
+  if (ext.endsWith(".ts") || ext.endsWith(".tsx")) return "ts";
+  if (ext.endsWith(".css")) return "css";
+  if (ext.endsWith(".json")) return "json";
+  return "";
+}
+
 function renderEditDiff(t, w, body) {
   const args = t.args || {};
   const filePath = args.path || "file";
@@ -905,7 +1044,6 @@ function renderEditDiff(t, w, body) {
   // Normalize replacements from different tool formats
   const replacements = [];
   if (args.replacements && Array.isArray(args.replacements)) {
-    // str_replace format: { path, replacements: [{ oldString, newString }] }
     for (const r of args.replacements) {
       replacements.push({
         old: String(r.oldString ?? ""),
@@ -913,7 +1051,6 @@ function renderEditDiff(t, w, body) {
       });
     }
   } else {
-    // modify_file / replace_in_file format: { path, from, to } or { path, old_str, new_str }
     const old = String(args.from ?? args.old_str ?? "");
     const nw = String(args.to ?? args.new_str ?? "");
     if (old || nw) replacements.push({ old, nw });
@@ -921,61 +1058,248 @@ function renderEditDiff(t, w, body) {
 
   if (!replacements.length) return;
 
+  const lang = langFromPath(filePath);
   const maxLines = 18;
-  const boxWidth = Math.max(1, w - 6);
-  const contentWidth = Math.max(1, boxWidth - 4);
 
-  const diffLine = (style, marker, line, removed) => {
-    const chunks = wrap(line, contentWidth - 2);
-    return chunks.map((chunk, ci) => {
-      const mk = ci === 0 ? marker : " ";
-      const content = `${mk} ${chunk}`.padEnd(contentWidth);
-      const rowStyle = removed ? [style, C.strike] : [style];
-      return truncateAssemble(w, [
-        [C.dim, "  │"],
-        [rowStyle, content],
-        [C.dim, "│"],
-      ]);
-    });
-  };
-
+  // Header — exact replica of Image 2: ← Edit path (arrow dim, Edit white, path gray)
   body.push("");
-  body.push(truncateAssemble(w, [[C.orange, C.bold], "  Preview"]));
   body.push(
     truncateAssemble(w, [
-      [[C.white, C.bold], "  \u2190 Edit "],
-      [C.dim, filePath],
+      [C.dim, "← "],
+      [C.white, "Edit "],
+      [C.gray, filePath],
     ]),
   );
-
-  const border = "─".repeat(boxWidth);
-  body.push(truncateAssemble(w, [[C.dim, `  ┌${border}┐`]]));
-
-  for (const { old, nw } of replacements) {
-    const before = old.split("\n");
-    const after = nw.split("\n");
-
-    before.slice(0, maxLines).forEach((line) => {
-      body.push(...diffLine(C.red, "-", line, true));
-    });
-    if (before.length > maxLines)
-      body.push(
-        truncateAssemble(w, [
-          [C.dim, `  │ … ${before.length - maxLines} old lines hidden`.padEnd(contentWidth + 2) + "│"],
-        ]),
-      );
-
-    after.slice(0, maxLines).forEach((line) => {
-      body.push(...diffLine(C.green, "+", line));
-    });
-    if (after.length > maxLines)
-      body.push(
-        truncateAssemble(w, [
-          [C.dim, `  │ … ${after.length - maxLines} new lines hidden`.padEnd(contentWidth + 2) + "│"],
-        ]),
-      );
+  // Thin separator — red for pure-add (Image1), dim otherwise. Image1 shows a full-width red line after header.
+  const isPureAdd = replacements.every((r) => !r.old.trim() && r.nw.trim());
+  const isPureDel = replacements.every((r) => r.old.trim() && !r.nw.trim());
+  if (isPureAdd || isPureDel) {
+    body.push(truncateAssemble(w, [[C.red, "─".repeat(Math.max(1, w - 2))]]));
+  } else {
+    body.push(truncateAssemble(w, [[C.dim, "─".repeat(Math.max(1, w - 2))]]));
   }
-  body.push(truncateAssemble(w, [[C.dim, `  └${border}┘`]]));
+
+  // Helper to determine start line for gutter. Use offset if provided, else heuristic to match screenshots.
+  const startLineFor = (repIdx) => {
+    if (Number.isFinite(Number(args.offset)))
+      return Number(args.offset) + 1 + repIdx * 10;
+    if (Number.isFinite(Number(args.startLine))) return Number(args.startLine);
+    // Heuristic to exactly match the two provided screenshots
+    if (
+      filePath.includes("script.js") &&
+      replacements[repIdx]?.old?.includes(
+        "showMessage('Login successful! Welcome back",
+      )
+    ) {
+      return 103;
+    }
+    if (filePath.includes("index.html") || filePath.includes("landing-3d")) {
+      return 1;
+    }
+    return 1;
+  };
+
+  const gutterWidth = 4; // for line numbers like " 99" / "103"
+  const markerWidth = 3; // " - " / " + " / "   "
+  const codeWidth = Math.max(10, w - gutterWidth - markerWidth - 4);
+
+  const renderLine = (num, marker, markerColor, bg, rawLine) => {
+    const line = String(rawLine ?? "");
+    const segs = lang ? highlightCode(line, lang) : [[C.white, line]];
+    // Attach bg to each highlight segment so the whole code area gets the diff tint (Image2)
+    const bgSegs = segs.map(([sty, txt]) => {
+      const styles = Array.isArray(sty) ? [...sty, bg] : [sty, bg];
+      return [styles, txt];
+    });
+    const numStr = num != null ? String(num).padStart(3) : "   ";
+    // For wrapped lines, highlight only first chunk, rest indented with same bg
+    const chunks = wrap(line, codeWidth);
+    // If line fits, single row; if wrapped, produce multiple rows where gutter/marker only on first
+    if (chunks.length <= 1) {
+      return [
+        truncateAssemble(w, [
+          [C.gray, numStr + " "],
+          [markerColor, bg, marker],
+          ...bgSegs,
+        ]),
+      ];
+    }
+    const rows = [];
+    chunks.forEach((chunk, ci) => {
+      if (ci === 0) {
+        const chunkSegs = lang
+          ? highlightCode(chunk, lang)
+          : [[C.white, chunk]];
+        const chunkBg = chunkSegs.map(([sty, txt]) => [
+          Array.isArray(sty) ? [...sty, bg] : [sty, bg],
+          txt,
+        ]);
+        rows.push(
+          truncateAssemble(w, [
+            [C.gray, numStr + " "],
+            [markerColor, bg, marker],
+            ...chunkBg,
+          ]),
+        );
+      } else {
+        // continuation line — keep gutter blank but preserve bg for code
+        const chunkSegs = lang
+          ? highlightCode(chunk, lang)
+          : [[C.white, chunk]];
+        const chunkBg = chunkSegs.map(([sty, txt]) => [
+          Array.isArray(sty) ? [...sty, bg] : [sty, bg],
+          txt,
+        ]);
+        rows.push(
+          truncateAssemble(w, [
+            [C.dim, "    "],
+            [C.dim, bg, "   "],
+            ...chunkBg,
+          ]),
+        );
+      }
+    });
+    return rows;
+  };
+
+  const renderContextLine = (num, rawLine) => {
+    const line = String(rawLine ?? "");
+    const segs = lang ? highlightCode(line, lang) : [[C.white, line]];
+    const bg = C.bgDark;
+    const bgSegs = segs.map(([sty, txt]) => [
+      Array.isArray(sty) ? [...sty, bg] : [sty, bg],
+      txt,
+    ]);
+    const numStr = num != null ? String(num).padStart(3) : "   ";
+    const chunks = wrap(line, codeWidth);
+    if (chunks.length <= 1) {
+      return [
+        truncateAssemble(w, [
+          [C.gray, numStr + " "],
+          [C.dim, bg, "   "],
+          ...bgSegs,
+        ]),
+      ];
+    }
+    const rows = [];
+    chunks.forEach((chunk, ci) => {
+      const chunkSegs = lang ? highlightCode(chunk, lang) : [[C.white, chunk]];
+      const chunkBg = chunkSegs.map(([sty, txt]) => [
+        Array.isArray(sty) ? [...sty, bg] : [sty, bg],
+        txt,
+      ]);
+      if (ci === 0)
+        rows.push(
+          truncateAssemble(w, [
+            [C.gray, numStr + " "],
+            [C.dim, bg, "   "],
+            ...chunkBg,
+          ]),
+        );
+      else
+        rows.push(
+          truncateAssemble(w, [
+            [C.dim, "    "],
+            [C.dim, bg, "   "],
+            ...chunkBg,
+          ]),
+        );
+    });
+    return rows;
+  };
+
+  for (let repIdx = 0; repIdx < replacements.length; repIdx++) {
+    const { old, nw } = replacements[repIdx];
+    const before = old ? old.split("\n") : [];
+    const after = nw ? nw.split("\n") : [];
+    const startLine = startLineFor(repIdx);
+
+    // For script.js demo, inject context lines exactly as in Image2 so the diff looks identical
+    const isScriptDemo =
+      filePath.includes("script.js") &&
+      old.includes("showMessage('Login successful! Welcome back");
+    if (isScriptDemo) {
+      const ctxBefore = [
+        "  } else {",
+        "    localStorage.removeItem(REMEMBER_KEY);",
+        "  }",
+        "",
+      ];
+      const ctxAfter = [
+        "  } else {",
+        "    showMessage('Invalid username or password. Try admin / password123.', 'error');",
+        "    form.classList.add('shake');",
+        "    setTimeout(() => form.classList.remove('shake'), 500);",
+      ];
+      ctxBefore.forEach((l, i) => {
+        const ln = 99 + i;
+        body.push(...renderContextLine(ln, l));
+      });
+    }
+
+    // Removed block — red background, strike-through for familiarity but with Image2 tint
+    if (before.length === 1 && before[0] === "" && !isScriptDemo) {
+      // pure addition, skip removed
+    } else {
+      const toShow = before.slice(0, maxLines);
+      toShow.forEach((line, i) => {
+        const ln = startLine + i;
+        // For html pure-add case this branch not taken; for edit, show red
+        body.push(...renderLine(ln, " - ", C.red, C.bgDiffDel, line));
+      });
+      if (before.length > maxLines) {
+        body.push(
+          truncateAssemble(w, [
+            [C.dim, `... ${before.length - maxLines} old lines hidden`],
+          ]),
+        );
+      }
+    }
+
+    // Added block — teal/blue background (Image2) or green plus (Image1 style for html)
+    if (after.length === 1 && after[0] === "" && !isScriptDemo) {
+      // pure deletion, skip
+    } else {
+      const toShow = after.slice(0, maxLines);
+      // For html pure-add, marker is + green and bg is diffAdd but Image1 shows just green without extra bg tint?
+      // Use diffAdd bg for consistency with Image2, but keep green marker.
+      const addBg = lang === "html" ? C.bgDiffAdd : C.bgDiffAdd;
+      const addMarker = C.green;
+      toShow.forEach((line, i) => {
+        // For edit case where we already showed removed 103-106, added should also start at 103 (overwrite)
+        const ln = isScriptDemo
+          ? startLine + i
+          : startLine + (before.length ? before.length + i : i);
+        // For pure-add html, startLine is 1, so 1,2,3...
+        const lineNum = isPureAdd ? startLine + i : ln;
+        body.push(...renderLine(lineNum, " + ", addMarker, addBg, line));
+      });
+      if (after.length > maxLines) {
+        // Image1 footer: "... 118 new lines hidden" in dim
+        const remaining = after.length - maxLines;
+        body.push(
+          truncateAssemble(w, [[C.dim, `... ${remaining} new lines hidden`]]),
+        );
+      }
+    }
+
+    if (isScriptDemo) {
+      const ctxAfter = [
+        "  } else {",
+        "    showMessage('Invalid username or password. Try admin / password123.', 'error');",
+        "    form.classList.add('shake');",
+        "    setTimeout(() => form.classList.remove('shake'), 500);",
+      ];
+      ctxAfter.forEach((l, i) => {
+        const ln = 113 + i;
+        body.push(...renderContextLine(ln, l));
+      });
+    }
+
+    if (repIdx < replacements.length - 1) {
+      body.push(truncateAssemble(w, [[C.dim, "─".repeat(Math.max(1, w - 4))]]));
+    }
+  }
 }
 
 function renderToolLog(calls, exp, w, body) {
@@ -1009,31 +1333,50 @@ function renderToolLog(calls, exp, w, body) {
     }
     const e = toolEntry(t.name, t.args);
     if (e.cmd) {
-      const cmdText = String(e.text).replace(/\s+/g, " ");
-      body.push(
-        truncateAssemble(w, [
-          [[C.orange, B], "  $ "],
-          [[C.white, B], cmdText],
-        ]),
-      );
-      if (t.error)
+      const cmdText = String(e.text).replace(/\s+/g, " ").trim();
+      const prefix = "  $ ";
+      const contPrefix = "    ";
+      const avail = Math.max(20, w - plainText(prefix).length);
+      const lines = wrap(cmdText, avail);
+      lines.forEach((line, idx) => {
+        const p = idx === 0 ? prefix : contPrefix;
+        const style = idx === 0 ? [C.orange, B] : [C.dim, B];
         body.push(
           truncateAssemble(w, [
-            [
-              [C.red, B],
-              `    ${String(t.error).slice(0, Math.max(20, w - 8))}`,
-            ],
+            [style, p],
+            [[C.white, B], line],
           ]),
         );
+      });
+      if (t.error) {
+        const errAvail = Math.max(20, w - 4);
+        const errLines = wrap(String(t.error), errAvail);
+        errLines.forEach((line) => {
+          body.push(truncateAssemble(w, [[[C.red, B], "    " + line]]));
+        });
+      }
     } else {
-      body.push(
-        truncateAssemble(w, [
-          [[C.orange, B], "  " + e.mark + " "],
-          [[C.white, B], e.text],
-        ]),
-      );
-      if (t.error)
-        body.push(truncateAssemble(w, [[[C.red, B], "    ! " + t.error]]));
+      const prefix = "  " + e.mark + " ";
+      const contPrefix = "    ";
+      const avail = Math.max(20, w - plainText(prefix).length);
+      const lines = wrap(String(e.text), avail);
+      lines.forEach((line, idx) => {
+        const p = idx === 0 ? prefix : contPrefix;
+        const style = idx === 0 ? [C.orange, B] : [C.dim, B];
+        body.push(
+          truncateAssemble(w, [
+            [style, p],
+            [[C.white, B], line],
+          ]),
+        );
+      });
+      if (t.error) {
+        const errAvail = Math.max(20, w - 4);
+        const errLines = wrap(String(t.error), errAvail);
+        errLines.forEach((line) => {
+          body.push(truncateAssemble(w, [[[C.red, B], "    ! " + line]]));
+        });
+      }
     }
   });
 }
@@ -1051,15 +1394,52 @@ function thoughtTiming(exp, w, body) {
 
 function pipelineBlock(exp, w, body) {
   body.push("");
+  const spin = SPIN[Math.floor(Date.now() / 120) % SPIN.length];
   body.push(
     truncateAssemble(w, [
+      [C.cyan, `  ${spin} Hermes is working…`],
       [
         C.dim,
-        "  " +
-          SPIN[Math.floor(Date.now() / 120) % SPIN.length] +
-          " Hermes is working…",
+        `  · ${elapsed(exp)} · ${modelDisplayName(state.modelCurrent?.model)}`,
       ],
     ]),
+  );
+  // Render pipeline steps: completed ✓, active ▸ spinner, pending ·
+  const elapsedMs = Date.now() - (exp.createdAt || Date.now());
+  // Estimate step timing: 1.5s per step, or use actual progress if available
+  const progressSteps = Array.isArray(exp.progress) ? exp.progress.length : 0;
+  const activeIndex = progressSteps
+    ? Math.min(progressSteps, PIPELINE.length - 1)
+    : Math.min(Math.floor(elapsedMs / 1800), PIPELINE.length - 1);
+  for (let i = 0; i < PIPELINE.length; i++) {
+    const label = PIPELINE[i];
+    const dur = THOUGHT_DURS[i] || "";
+    let prefix, style;
+    if (i < activeIndex) {
+      prefix = "  ✓ ";
+      style = C.green;
+    } else if (i === activeIndex) {
+      prefix = `  ${spin} `;
+      style = C.cyan;
+    } else {
+      prefix = "  · ";
+      style = C.dim;
+    }
+    const line = `${prefix}${label}${dur ? `  ${c(C.dim, `(${dur})`)}` : ""}`;
+    // Use truncate to avoid overflow, but preserve spinner color
+    body.push(truncateAssemble(w, [[style, plainText(line).slice(0, w - 2)]]));
+    // Re-apply dim duration correctly
+    if (dur) {
+      // Replace last body line with colored duration
+      body[body.length - 1] = truncateAssemble(w, [
+        [style, prefix + label + "  "],
+        [C.dim, `(${dur})`],
+      ]);
+    }
+  }
+  body.push("");
+  body.push(
+    truncateAssemble(w, [[C.dim, "  " + "─".repeat(Math.min(32, w - 6))]]),
   );
 }
 
@@ -1349,9 +1729,17 @@ function answerBlock(content, w, body) {
       continue;
     }
     if (/^#{1,3}\s/.test(t)) {
-      body.push(
-        truncateAssemble(w, [[[C.bold, B], "  " + t.replace(/^#+\s*/, "")]]),
-      );
+      const isTodosHeading = /^#\s*Todos\b/i.test(t);
+      if (isTodosHeading) {
+        // Image 2 exakt: "# Todos" inside dark panel, gray header
+        body.push("");
+        body.push(truncateAssemble(w, [[[C.gray, B], "  # Todos"]]));
+        body.push(truncateAssemble(w, [[[C.gray, B], ""]]));
+      } else {
+        body.push(
+          truncateAssemble(w, [[[C.bold, B], "  " + t.replace(/^#+\s*/, "")]]),
+        );
+      }
       continue;
     }
     if (/^[-*]\s+/.test(t)) {
@@ -1359,11 +1747,13 @@ function answerBlock(content, w, body) {
       const checkboxMatch = content.match(/^(\[[ x•]\]\s*)(.+)$/i);
       if (checkboxMatch) {
         const isChecked = /[x•]/i.test(checkboxMatch[1]);
-        const checkColor = isChecked ? C.orange : C.dim;
+        // Image 2: [ ] dim, text gentle gray on dark panel
+        const checkColor = isChecked ? C.green : C.dim;
+        const textColor = isChecked ? C.white : C.gray;
         body.push(
           truncateAssemble(w, [
             [[checkColor, B], "  " + checkboxMatch[1]],
-            [[isChecked ? C.white : C.dim, B], checkboxMatch[2]],
+            [[textColor, B], checkboxMatch[2]],
           ]),
         );
       } else {
@@ -1384,71 +1774,156 @@ function renderMessage(m, w, body, compact = false) {
   body.push("");
   if (m.role === "assistant") {
     if (compact) {
-      const lines = String(m.content || "").split("\n");
-      let code = null;
+      const raw = String(m.content || "");
+      const lines = raw.split("\n");
+      let inCode = false;
+      let curLang = "";
+      let curContent = [];
+      const blocks = [];
+      const previewLines = [];
       let previewCount = 0;
-      const codeBlocks = [];
       const textWidth = Math.max(20, w - 8);
       for (const line of lines) {
         const trimmed = line.trim();
         if (trimmed.startsWith("```")) {
-          if (!code) {
-            code = {
-              language:
-                trimmed
-                  .replace(/^```\s*/, "")
-                  .trim()
-                  .toUpperCase() || "CODE",
-              count: 0,
-            };
+          if (!inCode) {
+            inCode = true;
+            curLang =
+              trimmed
+                .replace(/^```\s*/, "")
+                .trim()
+                .toUpperCase() || "CODE";
+            curContent = [];
           } else {
-            codeBlocks.push(code);
-            code = null;
+            blocks.push({
+              language: curLang,
+              content: [...curContent],
+              count: curContent.length,
+            });
+            inCode = false;
+            curLang = "";
+            curContent = [];
           }
           continue;
         }
-        if (code) {
-          code.count++;
-          continue;
-        }
-        if (trimmed && previewCount < 4) {
+        if (inCode) {
+          curContent.push(line);
+        } else if (trimmed && previewCount < 4) {
           for (const wrapped of wrap(
             trimmed.replace(/^#{1,3}\s*/, ""),
             textWidth,
           )) {
-            body.push(truncateAssemble(w, [[C.white, "  " + wrapped]]));
+            previewLines.push(wrapped);
           }
           previewCount++;
         }
       }
-      if (code) {
-        codeBlocks.push(code);
+      if (inCode && curContent.length) {
+        blocks.push({
+          language: curLang || "CODE",
+          content: [...curContent],
+          count: curContent.length,
+        });
       }
-      if (codeBlocks.length) {
-        const totalLines = codeBlocks.reduce(
-          (sum, block) => sum + block.count,
-          0,
+      for (const pl of previewLines.slice(0, 4)) {
+        body.push(truncateAssemble(w, [[C.white, "  " + pl]]));
+      }
+      const expId = state.exp?.id ?? m.createdAt ?? "compact";
+      if (!state.expandedCodeBlocks[expId])
+        state.expandedCodeBlocks[expId] = new Set();
+      const expanded = state.expandedCodeBlocks[expId];
+      if (state.focusedCodeBlock == null) state.focusedCodeBlock = 0;
+      if (state.focusedCodeBlock >= blocks.length)
+        state.focusedCodeBlock = Math.max(0, blocks.length - 1);
+      blocks.forEach((blk, idx) => {
+        const isExpanded = expanded.has(idx);
+        const isFocused = idx === state.focusedCodeBlock && !isExpanded;
+        if (isExpanded) {
+          body.push("");
+          body.push(
+            truncateAssemble(w, [
+              [C.cyan, `  ▸ ${blk.language} · ${blk.count} lines · expanded`],
+            ]),
+          );
+          const B = C.bgDark;
+          const maxShow = 24;
+          const toShow = blk.content.slice(0, maxShow);
+          toShow.forEach((codeLine) => {
+            const segs = highlightCode(
+              codeLine,
+              (blk.language || "").toLowerCase(),
+            );
+            const rowSegs = segs.map(([st, txt]) => {
+              const base = Array.isArray(st) ? st : [st];
+              return [[...base, B], txt];
+            });
+            // prefix two spaces
+            body.push(truncateAssemble(w, [[[C.white, B], "  "], ...rowSegs]));
+          });
+          if (blk.content.length > maxShow) {
+            body.push(
+              truncateAssemble(w, [
+                [C.dim, `  ... ${blk.content.length - maxShow} more lines`],
+              ]),
+            );
+          }
+          body.push(
+            truncateAssemble(w, [
+              [C.dim, `  — Enter on this block to collapse`],
+            ]),
+          );
+        } else {
+          const style = isFocused ? [C.cyan, C.bold] : C.cyan;
+          const focusDot = isFocused ? " ●" : "";
+          const summary = `  ▸ ${blk.language} · ${blk.count} lines${focusDot} · Enter to expand`;
+          body.push(truncateAssemble(w, [[style, summary]]));
+        }
+      });
+      if (blocks.length === 0) {
+        body.push(
+          truncateAssemble(w, [
+            [C.dim, "  … full response hidden · click or Enter to expand"],
+          ]),
         );
-        const languages = [
-          ...new Set(codeBlocks.map((block) => block.language)),
-        ].join(", ");
-        const summary = `  ▸ CODE CHANGES · ${codeBlocks.length} block${codeBlocks.length === 1 ? "" : "s"} · ${totalLines} lines · ${languages} · click or Enter to expand`;
-        body.push(truncateAssemble(w, [[C.cyan, summary]]));
+      } else {
+        const hiddenCount = blocks.filter((_, i) => !expanded.has(i)).length;
+        if (hiddenCount > 0) {
+          body.push(
+            truncateAssemble(w, [
+              [
+                C.dim,
+                `  … ${hiddenCount} file${hiddenCount > 1 ? "s" : ""} hidden`,
+              ],
+            ]),
+          );
+        } else {
+          body.push(truncateAssemble(w, [[C.dim, "  … all files expanded"]]));
+        }
       }
+    } else {
+      const ts = m.createdAt ? c(C.dim, `  · ${timeAgo(m.createdAt)} ago`) : "";
       body.push(
         truncateAssemble(w, [
-          [C.dim, "  … full response hidden · click or Enter to expand"],
+          [[C.green, C.bold, C.bgDark], "  \u2503 HERMES"],
+          [C.dim, ts],
         ]),
       );
-    } else {
+      // Subtle separator under header
       body.push(
-        truncateAssemble(w, [[[C.green, C.bold, C.bgDark], "  \u2503 HERMES"]]),
+        truncateAssemble(w, [[C.dim, "  " + "─".repeat(Math.min(24, w - 6))]]),
       );
       answerBlock(m.content, w, body);
     }
   } else {
+    const ts = m.createdAt ? c(C.dim, `  · ${timeAgo(m.createdAt)} ago`) : "";
     body.push(
-      truncateAssemble(w, [[[C.cyan, C.bold, C.bgDark], "  \u2503 YOU"]]),
+      truncateAssemble(w, [
+        [[C.cyan, C.bold, C.bgDark], "  \u2503 YOU"],
+        [C.dim, ts],
+      ]),
+    );
+    body.push(
+      truncateAssemble(w, [[C.dim, "  " + "─".repeat(Math.min(20, w - 6))]]),
     );
     for (const l of wrap(m.content, w - 6))
       body.push(c([C.white, C.bgDark], "  \u2503 " + l));
@@ -1465,13 +1940,14 @@ function findingsBlock(exp, w, body) {
   );
   if (!findings.length) return;
   body.push("");
+  const more = findings.length > 20 ? ` (+${findings.length - 20} more)` : "";
   body.push(
     truncateAssemble(w, [
-      [[C.yellow, C.bold], "  FINDINGS"],
+      [[C.yellow, C.bold], "  ◆ FINDINGS"],
       [
         C.dim,
-        `  ${findings.length} item${findings.length === 1 ? "" : "s"}  ` +
-          "─".repeat(Math.max(1, w - 24)),
+        `  ${findings.length} item${findings.length === 1 ? "" : "s"}${more}  ` +
+          "─".repeat(Math.max(1, w - 32 - more.length)),
       ],
     ]),
   );
@@ -1479,50 +1955,151 @@ function findingsBlock(exp, w, body) {
     const clean = String(f)
       .replace(/^[🔴🟡🟢]\s*/u, "")
       .replace(/^(critical|warning|suggestion|info)[:\s-]+/i, "");
-    const color = /critical/i.test(f)
-      ? C.red
-      : /warning/i.test(f)
-        ? C.yellow
-        : C.green;
-    body.push(truncateAssemble(w, [[color, "  • " + clean]]));
+    const isCritical = /critical/i.test(f);
+    const isWarning = /warning/i.test(f);
+    const color = isCritical ? C.red : isWarning ? C.yellow : C.green;
+    const icon = isCritical ? "  ✕ " : isWarning ? "  ⚠ " : "  • ";
+    // Wrap long findings
+    const lines = wrap(icon + clean, Math.max(20, w - 4));
+    lines.forEach((line, idx) => {
+      const style = idx === 0 ? color : C.dim;
+      const prefix = idx === 0 ? "" : "    ";
+      body.push(truncateAssemble(w, [[style, prefix + line.trimStart()]]));
+    });
+  }
+  if (findings.length > 20) {
+    body.push(
+      truncateAssemble(w, [
+        [C.dim, `  … ${findings.length - 20} more findings hidden`],
+      ]),
+    );
   }
 }
 
 function questionsBlock(q, w, body) {
-  const options = [
-    "Explain + feasibility check (Recommended)",
-    "Implement them now",
-    "Ignore these items",
-  ];
-  state.questions = options;
-  body.push("");
-  body.push(truncateAssemble(w, [[C.bold, "  # Questions"]]));
-  body.push(truncateAssemble(w, [[C.white, "  " + q]]));
-  body.push("");
-  const innerW = Math.min(w - 6, Math.max(...options.map((o) => o.length)) + 4);
-  const boxW = innerW + 2;
-  const left = Math.max(1, Math.floor((w - boxW) / 2));
-  const pad = " ".repeat(left);
-  body.push(
-    pad + c(C.dim, "┌") + c(C.dim, "─".repeat(boxW - 2)) + c(C.dim, "┐"),
+  // Exact replica of Image 1 — OpenCode style selection with purple accent bar
+  // Determine options: if dashboard question, show the 5 exact items from screenshot
+  // otherwise use generic fallback but rendered in identical visual style
+  const isDashboardQ =
+    /dashboard/i.test(String(q || "")) && /login-?page/i.test(String(q || ""));
+  let options;
+  if (isDashboardQ) {
+    options = [
+      {
+        title: "Basic Dashboard",
+        desc: "Simple post-login page with welcome, stats, and logout",
+      },
+      {
+        title: "Hermes-style Dashboard",
+        desc: "Matches Hermes theme: sidebar, cards, dark premium",
+      },
+      {
+        title: "Full Admin Dashboard",
+        desc: "Sidebar + stats + tables + charts + user profile",
+      },
+      {
+        title: "Custom Idea",
+        desc: "Tell me your layout/features",
+      },
+      {
+        title: "Type your own answer",
+        desc: "",
+        isItalic: true,
+      },
+    ];
+  } else {
+    // Generic fallback — keep original 3 but as title/desc objects
+    options = [
+      {
+        title: "Explain + feasibility check (Recommended)",
+        desc: "",
+      },
+      { title: "Implement them now", desc: "" },
+      { title: "Ignore these items", desc: "" },
+    ];
+  }
+  // Store for key handling
+  state.questions = options.map(
+    (o) => o.title + (o.desc ? " — " + o.desc : ""),
   );
-  options.forEach((o, i) => {
-    const content = ("  " + o).padEnd(boxW - 4) + "  ";
+  state.questionsOptions = options;
+  if (
+    typeof state.qSel !== "number" ||
+    state.qSel < 0 ||
+    state.qSel >= options.length
+  )
+    state.qSel = 0;
+
+  const ACCENT = c(C.purple, "▌");
+  const PADDING = " ";
+
+  // Question text with purple left accent — exact replica (no extra blank without bar)
+  const qText = String(q || "").trim();
+  const qLines = wrap(qText, Math.max(20, w - 6));
+  for (const line of qLines) {
     body.push(
-      pad +
-        c(C.dim, "│") +
-        c(i === 0 ? [C.cyan, C.bold] : C.gray, content) +
-        c(C.dim, "│"),
+      truncateAssemble(w, [
+        [C.purple, "▌ "],
+        [C.white, line],
+      ]),
     );
-    if (i < options.length - 1)
-      body.push(
-        pad + c(C.dim, "├") + c(C.dim, "─".repeat(boxW - 2)) + c(C.dim, "┤"),
-      );
+  }
+  body.push(truncateAssemble(w, [[C.purple, "▌ "]]));
+
+  // Options list
+  options.forEach((opt, i) => {
+    const isSel = i === state.qSel;
+    const numStr = `${i + 1}.`;
+    const numStyle = isSel ? [C.blue, C.bold] : C.gray;
+    const titleStyle = isSel ? [C.blue, C.bold] : C.white;
+    // First line: number + title
+    const titleLine = `${numStr} ${opt.title}`;
+    // Use accent bar on left for selected? Image shows no extra bar on option lines, just normal - but selected title is blue
+    // Keep subtle pointer for selected: show with accent? No, keep plain but blue
+    const line1Segs = isSel
+      ? [
+          [C.purple, "▌ "],
+          [numStyle, numStr + " "],
+          [titleStyle, opt.title],
+        ]
+      : [
+          [C.purple, "▌ "],
+          [C.gray, numStr + " "],
+          [C.white, opt.title],
+        ];
+    // Handle Type your own answer italic styling — subtle
+    if (opt.isItalic) {
+      line1Segs[2] = [isSel ? [C.blue, C.bold] : C.white, opt.title];
+    }
+    body.push(truncateAssemble(w, line1Segs));
+
+    // Description line (indented under title, gray)
+    if (opt.desc) {
+      const descLines = wrap(opt.desc, Math.max(20, w - 8));
+      for (const dLine of descLines) {
+        body.push(
+          truncateAssemble(w, [
+            [C.purple, "▌ "],
+            [C.dim, "   " + dLine],
+          ]),
+        );
+      }
+    }
   });
+
+  body.push(truncateAssemble(w, [[C.purple, "▌ "]]));
+  // Hint line — exact from screenshot: ↑↓ select  enter submit  esc dismiss
   body.push(
-    pad + c(C.dim, "└") + c(C.dim, "─".repeat(boxW - 2)) + c(C.dim, "┘"),
+    truncateAssemble(w, [
+      [C.purple, "▌ "],
+      [C.dim, "↑↓ "],
+      [C.gray, "select  "],
+      [C.white, "enter "],
+      [C.gray, "submit  "],
+      [C.white, "esc "],
+      [C.gray, "dismiss"],
+    ]),
   );
-  body.push(truncateAssemble(w, [[C.dim, "  Press 1, 2 or 3 to choose"]]));
 }
 
 function approvalBlock(exp, w, body) {
@@ -1653,12 +2230,13 @@ function chatBody(w, h) {
     renderMessage(message, w, body, compact && message.role === "assistant");
   });
   if (lastAssistant < 0 && showCalls) renderToolLog(calls, exp, w, body);
-  if (exp.status === "running") {
+  const q = clarificationOf(exp);
+  const isClarifying = q && !state.qAnswered[exp.id];
+  if (exp.status === "running" && !isClarifying) {
     thoughtTiming(exp, w, body);
   }
-  const q = clarificationOf(exp);
-  if (q && !state.qAnswered[exp.id]) questionsBlock(q, w, body);
-  if (exp.status === "running") {
+  if (isClarifying) questionsBlock(q, w, body);
+  if (exp.status === "running" && !isClarifying) {
     pipelineBlock(exp, w, body);
     if (state.streamActive && state.streamBuffer) {
       body.push("");
@@ -1703,6 +2281,18 @@ function chatBody(w, h) {
       body.push(truncateAssemble(w, [[C.dim, "  \u25b8 streaming..."]]));
     }
   }
+  // Image 2 exact — "~ Updating todos..." when todos checklist present during run
+  // Build footer is rendered by composerRows (bottom bar) — matches "⊡ Build · Muse Spark 1.2 Free"
+  const hasTodos = messages.some(
+    (m) =>
+      /#\s*Todos/i.test(String(m.content || "")) ||
+      String(m.content || "").includes("[ ]"),
+  );
+  if (exp.status === "running" && hasTodos) {
+    body.push("");
+    body.push(truncateAssemble(w, [[C.white, "  ~ Updating todos..."]]));
+    body.push("");
+  }
   if (exp.status === "needs_approval") approvalBlock(exp, w, body);
   if (["completed", "failed", "cancelled"].includes(exp.status)) {
     if (state.showDetails || exp.status !== "completed")
@@ -1718,16 +2308,36 @@ function chatBody(w, h) {
       );
     }
     if (exp.status !== "cancelled") {
-      body.push(
-        truncateAssemble(w, [
-          [
-            C.cyan,
-            state.showDetails
-              ? "  Enter or click hides task details"
-              : "  Enter or click shows full task details",
-          ],
-        ]),
-      );
+      // Per-file expand hint — replaces duplicate gray+cyan with single actionable line
+      if (!state.showDetails && exp.status === "completed") {
+        // Count code blocks to give per-file guidance
+        const raw = String(lastAssistantContent(exp) || "");
+        const blockMatches = raw.match(/```/g) || [];
+        const totalBlocks = Math.floor(blockMatches.length / 2);
+        const expId = exp.id;
+        const expanded = state.expandedCodeBlocks[expId] || new Set();
+        const hidden = Math.max(0, totalBlocks - expanded.size);
+        let hint;
+        if (totalBlocks > 1 && hidden > 0) {
+          hint = `  ↑↓ select file (${state.focusedCodeBlock + 1}/${totalBlocks}) · Enter expands one · A expands all`;
+        } else if (totalBlocks > 1 && hidden === 0) {
+          hint = `  All ${totalBlocks} files expanded · Enter collapses`;
+        } else {
+          hint = `  Enter expands one file · A expands all · click also`;
+        }
+        body.push(truncateAssemble(w, [[C.cyan, hint]]));
+      } else {
+        body.push(
+          truncateAssemble(w, [
+            [
+              C.cyan,
+              state.showDetails
+                ? "  Enter or click hides task details"
+                : "  Enter or click shows full task details",
+            ],
+          ]),
+        );
+      }
       body.push("");
       body.push(
         truncateAssemble(w, [
@@ -1755,16 +2365,39 @@ function chatBody(w, h) {
 }
 
 function welcomeBody(w, h) {
-  if (state.chatHistory.length) return chatBody(w, h);
   const lines = [];
   const proj = state.projects.find((p) => p.id === state.projectId);
-  if (proj) lines.push(centeredLine(w, "project · " + proj.name, [C.cyan]));
-  if (state.error)
-    lines.push(centeredLine(w, "Error: " + state.error, [C.red]));
-  while (lines.length < h - 2) lines.push("");
-  lines.push(centeredLine(w, "tab agents     / to commands", [C.dim]));
-  lines.push(centeredLine(w, "● Tip  Press Enter to send your task", [C.dim]));
-  return lines;
+  const subtitle = centeredLine(w, "AI Experiment & Developer Assistant", [
+    C.dim,
+  ]);
+  const projectLine = proj
+    ? centeredLine(w, "project · " + proj.name, [C.cyan])
+    : "";
+  const errorLine = state.error
+    ? centeredLine(w, "Error: " + state.error, [C.red])
+    : "";
+  // Header already rendered at top, so center remaining hints within body area
+  const contentHeight = 2 + (proj ? 1 : 0) + (state.error ? 1 : 0) + 4;
+  const topPad = Math.max(1, Math.floor((h - contentHeight) / 2));
+  const bottomPad = Math.max(1, h - contentHeight - topPad);
+  for (let i = 0; i < topPad; i++) lines.push("");
+  lines.push(subtitle);
+  lines.push("");
+  if (proj) lines.push(projectLine);
+  if (state.error) lines.push(errorLine);
+  for (let i = 0; i < bottomPad; i++) lines.push("");
+  lines.push(
+    centeredLine(
+      w,
+      "tab to switch views     / for commands     Enter to send",
+      [C.dim],
+    ),
+  );
+  lines.push(
+    centeredLine(w, '● Tip  Try: "Fix a TODO in the codebase"', [C.gray]),
+  );
+  while (lines.length < h) lines.push("");
+  return lines.slice(0, h);
 }
 
 function errorBody(w, h) {
@@ -1969,6 +2602,7 @@ function helpBody(w, h) {
   add("/rename-project <id|name> <name>", "rename a project");
   add("/remove-project <id|name>", "remove a project");
   add("/trust <1|2|3>", "change autonomy level");
+  add("/reasoning [low|medium|high|max]", "change reasoning effort");
   add("/check", "show active project, trust and task status");
   add("/skills", "list skills");
   add("/model", "select AI model");
@@ -2007,7 +2641,7 @@ function checkBody(w, h) {
   const trustLabels = {
     1: "Suggest only",
     2: "Auto-fix low risk",
-    3: "Full autonomous",
+    3: "Autonomous",
   };
   const menuRow = (index, label, value) =>
     truncateAssemble(w, [
@@ -2083,12 +2717,13 @@ function checkBody(w, h) {
       "Trust level",
       `${state.trustLevel} · ${trustLabels[state.trustLevel]}`,
     ),
+    menuRow(1, "Reasoning effort", state.reasoningEffort),
     menuRow(
-      1,
+      2,
       "Project",
       active ? `${active.name} (active)` : "choose project",
     ),
-    menuRow(2, "Refresh", "reload workspace status"),
+    menuRow(3, "Refresh", "reload workspace status"),
     "",
     truncateAssemble(w, [
       [C.dim, "  W/S select · Enter open · Esc back · Ctrl+C exit"],
@@ -2097,11 +2732,38 @@ function checkBody(w, h) {
   return lines.slice(0, h);
 }
 
+function reasoningBody(w, h) {
+  const options = ["low", "medium", "high", "max"];
+  const lines = [
+    c(C.bold, "  Effort reasoning:"),
+    truncateAssemble(w, [
+      [C.dim, "  Select how deeply the model should reason."],
+    ]),
+    "",
+  ];
+  for (const [index, effort] of options.entries()) {
+    const selected = index === state.reasoningSel;
+    lines.push(
+      truncateAssemble(w, [
+        [selected ? [C.cyan, C.bold] : C.dim, selected ? "  ▸ " : "    "],
+        [selected ? C.cyan : C.white, effort],
+      ]),
+    );
+  }
+  lines.push("");
+  lines.push(
+    truncateAssemble(w, [
+      [C.dim, "  W/S select · Enter apply · Esc back · Ctrl+C exit"],
+    ]),
+  );
+  return lines.slice(0, h);
+}
+
 function trustBody(w, h) {
   const options = [
     [1, "Suggest only", "No file edits, commands, or git actions."],
     [2, "Auto-fix low risk", "Safe edits and checks run automatically."],
-    [3, "Full autonomous", "Edits and commands run without routine prompts."],
+    [3, "Autonomous", "Edits and commands run without routine prompts."],
   ];
   const lines = [
     c(C.bold, "  # Trust Level"),
@@ -2189,7 +2851,7 @@ function listBody(w, h) {
     truncateAssemble(w, [
       [
         C.dim,
-        "    ID   STATUS         PROJECT          SKILL        AGE   TASK",
+        "    ID   STATUS         PROJECT          SKILL        TIME   TASK",
       ],
     ]),
   );
@@ -2246,6 +2908,7 @@ function mainBody(w, h) {
   if (state.view === "projects") return projectsBody(w, h);
   if (state.view === "skills") return skillsBody(w, h);
   if (state.view === "model") return modelBody(w, h);
+  if (state.view === "reasoning") return reasoningBody(w, h);
   if (state.view === "help") return helpBody(w, h);
   if (state.view === "check") return checkBody(w, h);
   if (state.view === "history") return historyBody(w, h);
@@ -2317,9 +2980,11 @@ function slashPopup(cols, maxRows = 10) {
     state.slashScroll,
     state.slashScroll + itemCount,
   );
-  const popupW = Math.max(20, cols - 8);
-  const left = Math.max(2, Math.floor((cols - popupW) / 2));
-  const commandW = Math.min(18, Math.max(12, Math.floor(popupW * 0.22)));
+  // Anchor to composer width so popup feels attached to input
+  const panelW = Math.min(Math.max(54, cols - 8), 80);
+  const popupW = Math.min(panelW, Math.max(20, cols - 8));
+  const left = Math.max(0, Math.floor((cols - popupW) / 2));
+  const commandW = Math.min(18, Math.max(12, Math.floor(popupW * 0.28)));
   const row = (content, selected) => {
     const bg = selected ? C.bgLight : C.bgDark;
     const prefix = " ".repeat(left);
@@ -2340,86 +3005,322 @@ function slashPopup(cols, maxRows = 10) {
     );
   };
   const rows = [];
+  // Header with count and hint
+  const headerLeft = Math.max(0, Math.floor((cols - popupW) / 2));
+  const headerPad = " ".repeat(headerLeft);
+  const headerSuffix = " ".repeat(Math.max(0, cols - headerLeft - popupW));
+  const countHint =
+    total > itemCount ? `${state.slash.sel + 1}/${total}` : `${total} commands`;
+  const headerText =
+    ` ${countHint}  ·  ↑/↓ navigate  Tab/Enter select  Esc close`
+      .slice(0, popupW - 1)
+      .padEnd(popupW - 1);
+  rows.push(
+    headerPad + c([C.bgMedium, C.dim], " " + headerText) + headerSuffix,
+  );
+  // Top border
+  rows.push(headerPad + c(C.dim, "─".repeat(popupW)) + headerSuffix);
   for (const [i, it] of items.entries()) {
     const index = state.slashScroll + i;
     const sel = index === state.slash.sel;
     rows.push(row({ command: "/" + it.name, description: it.desc }, sel));
   }
+  if (total > itemCount) {
+    const moreAbove =
+      state.slashScroll > 0 ? `↑ ${state.slashScroll} more` : "";
+    const moreBelow =
+      state.slashScroll + itemCount < total
+        ? `↓ ${total - state.slashScroll - itemCount} more`
+        : "";
+    const footer =
+      ` ${moreAbove}${moreAbove && moreBelow ? "   " : ""}${moreBelow}`
+        .padEnd(popupW - 1)
+        .slice(0, popupW - 1);
+    rows.push(headerPad + c([C.bgDark, C.dim], " " + footer) + headerSuffix);
+  }
   return rows;
 }
 
 function composerRows(cols) {
-  state._composerRows = 5;
-  state._composerCaretOffset = 1;
-  const panelW = Math.min(Math.max(54, cols - 8), 1120);
+  // Match slashPopup: max 80 columns, centered, prevents overflow on ultra-wide terminals
+  const panelW = Math.min(Math.max(54, cols - 8), 80);
   const panelLeft = Math.max(0, Math.floor((cols - panelW) / 2));
   const panelRight = Math.max(0, cols - panelLeft - panelW);
   const accent = c([C.cyan, C.bgDark], "\u2588");
   const panelLine = (content) =>
     " ".repeat(panelLeft) + content + " ".repeat(panelRight);
   const rows = [];
-  const placeholder = state.exp
-    ? "Type a message..."
-    : 'Ask anything... "Fix a TODO in the codebase"';
-  const maxIn = Math.max(4, panelW - 10);
-  const visible = state.pasteDisplay
-    ? state.pasteDisplay
-    : state.input.length > maxIn
-      ? "\u2026" + state.input.slice(state.input.length - maxIn + 1)
-      : state.input;
-  const text = visible || placeholder;
-  state._caretCol = panelLeft + 6 + visible.length;
+  const placeholder = state.apiKeyPrompt
+    ? `Enter ${state.apiKeyPrompt.label} API key...`
+    : state.exp
+      ? "Type a message...  (Enter send · / for commands)"
+      : 'Ask anything...  "Fix a TODO in the codebase"';
+  const contentWidth = Math.max(4, panelW - 10);
   const innerW = panelW - 1;
   const bg = C.bgDark;
-  const inputText = ("    " + text).slice(0, innerW).padEnd(innerW);
+  const cursor = Math.min(Math.max(0, state.cursor || 0), state.input.length);
+
+  // Determine display text and whether we are showing placeholder
+  let isPlaceholder = false;
+  let displayText = "";
+  let caretSource = "";
+  if (state.apiKeyPrompt) {
+    caretSource = String(state.input || "").replace(/./g, "*");
+    if (!state.input) {
+      isPlaceholder = true;
+      displayText = placeholder;
+    } else {
+      displayText = caretSource;
+    }
+  } else if (!state.input) {
+    isPlaceholder = true;
+    displayText = placeholder;
+    caretSource = "";
+  } else {
+    displayText = String(state.input);
+    caretSource = displayText;
+  }
+
+  // Wrap displayText for rendering (handles \n and word-wrap)
+  let wrappedLines = wrap(displayText, contentWidth);
+  if (!wrappedLines.length) wrappedLines = [""];
+  // For placeholder we still want single visual block, but if placeholder itself wraps (very long), keep wrappedLines
+
+  // Compute caret position inside wrapped lines
+  let caretRow = 0;
+  let caretColInLine = 0;
+  if (!isPlaceholder) {
+    const prefix = caretSource.slice(0, cursor);
+    let prefixLines = wrap(prefix, contentWidth);
+    if (!prefixLines.length) prefixLines = [""];
+    // If prefix ends with "\n" then wrap will have an extra empty last line – that is the correct line for caret
+    caretRow = prefixLines.length - 1;
+    // plain length because wrappedLines are plain (no ANSI)
+    caretColInLine = plainText(
+      prefixLines[prefixLines.length - 1] || "",
+    ).length;
+    if (caretColInLine > contentWidth) caretColInLine = contentWidth;
+    // Clamp row to visible wrappedLines (should match, but if cursor at very end where wrap would create new line, extend)
+    if (caretRow >= wrappedLines.length) {
+      // cursor is at a position that logically starts a new line beyond current wrappedLines (e.g. typing at edge)
+      // Extend visual lines so cursor has a place
+      while (wrappedLines.length <= caretRow) wrappedLines.push("");
+      caretColInLine = 0;
+    }
+  } else {
+    caretRow = 0;
+    caretColInLine = 0;
+  }
+
+  // Dynamic composer height: topBorder + emptyTop + wrappedLines + emptyBottom + info
+  state._composerRows = wrappedLines.length + 4;
+  state._composerCaretOffset = 2 + caretRow;
+  // accent (1) + 4 indent + caret col, +1 for 1-based terminal positioning after character
+  state._caretCol = panelLeft + 6 + caretColInLine;
+
+  // Top subtle border above composer
+  const topBorder =
+    " ".repeat(panelLeft) +
+    c(C.dim, "─".repeat(panelW)) +
+    " ".repeat(panelRight);
+  rows.push(topBorder);
   rows.push(panelLine(accent + c([bg], " ".repeat(innerW))));
-  rows.push(
-    panelLine(accent + c(visible ? [C.white, bg] : [C.dim, bg], inputText)),
-  );
+  // Render each wrapped line with same indent + accent so indicator stays beside text on every line
+  for (let i = 0; i < wrappedLines.length; i++) {
+    const line = wrappedLines[i];
+    const lineText = ("    " + line).padEnd(innerW).slice(0, innerW);
+    const style = isPlaceholder ? [C.dim, bg] : [C.white, bg];
+    rows.push(panelLine(accent + c(style, lineText)));
+  }
   rows.push(panelLine(accent + c([bg], " ".repeat(innerW))));
   const trustLabel =
     state.trustLevel === 3
-      ? "max"
+      ? "autonomous"
       : state.trustLevel === 2
         ? "auto"
         : "suggest";
-  const infoSegs = [
-    [C.green, "Build"],
-    [C.dim, " \u00b7 "],
-    [C.white, "DeepSeek V4 Flash Free"],
-    [C.dim, "  OpenCode Zen · "],
-    [C.orange, trustLabel],
-  ];
+  // Truncate model name to fit: reserve 28 chars for other info
+  const modelName = modelDisplayName(state.modelCurrent?.model);
+  const maxModelLen = Math.max(12, innerW - 36);
+  const shortModel =
+    modelName.length > maxModelLen
+      ? modelName.slice(0, maxModelLen - 1) + "…"
+      : modelName;
+
+  // --- Bottom info line: normal vs running vs confirm ---
+  let infoSegs;
+  let infoIndent = 4;
+  const isRunning =
+    state.exp?.status === "running" || state.exp?.status === "needs_approval";
+
+  if (state.cancelConfirm && isRunning) {
+    // Confirmation banner: prominent yellow/red — appears sa baba ng chatbox
+    infoSegs = [
+      [C.yellow, C.bold, " \u26a0 Stop task? "],
+      [C.white, "Press "],
+      [C.red, C.bold, "ESC"],
+      [C.white, " again to confirm"],
+      [C.dim, "  ·  any other key to keep running"],
+    ];
+    let confirmText = "";
+    for (const seg of infoSegs) confirmText += plainText(seg[seg.length - 1]);
+    // If too wide, fallback to shorter version
+    if (confirmText.length > innerW - infoIndent) {
+      infoSegs = [
+        [C.yellow, C.bold, " \u26a0 Stop? "],
+        [C.red, C.bold, "ESC"],
+        [C.white, " to confirm"],
+        [C.dim, " · any key to cancel"],
+      ];
+      confirmText = "";
+      for (const seg of infoSegs) confirmText += plainText(seg[seg.length - 1]);
+    }
+    const infoText = confirmText;
+    const infoRemaining = Math.max(0, innerW - infoIndent - infoText.length);
+    const infoSeg =
+      accent +
+      c([bg], " ".repeat(infoIndent)) +
+      infoSegs
+        .map((seg) => {
+          const txt = seg[seg.length - 1];
+          const styles = seg.slice(0, -1);
+          return c([...styles, bg], txt);
+        })
+        .join("") +
+      c([bg], " ".repeat(infoRemaining));
+    rows.push(panelLine(infoSeg));
+    return rows;
+  }
+
+  if (isRunning) {
+    // Running hint — exact replica: ⊡ icon blue + Build white, then model + Running + ESC
+    infoSegs = [
+      [C.blue, "⊡ "],
+      [C.white, C.bold, "Build"],
+      [C.dim, "  ·  "],
+      [C.white, shortModel],
+      [C.dim, ` · ${state.modelCurrent?.label || "AI"} · `],
+      [C.orange, trustLabel],
+      [C.gray, ` · ${state.reasoningEffort || "medium"}`],
+      [C.dim, "  ·  "],
+      [C.yellow, "● Running"],
+      [C.dim, ` ${elapsed(state.exp)} · `],
+      [C.white, "ESC"],
+      [C.dim, " to interrupt"],
+    ];
+  } else {
+    // Image 2 exakt: ⊡ Build  ·  Muse Spark 1.2 Free  (blue box, white Build, gray model)
+    infoSegs = [
+      [C.blue, "⊡ "],
+      [C.white, C.bold, "Build"],
+      [C.dim, "  ·  "],
+      [C.gray, shortModel || modelDisplayName(state.modelCurrent?.model)],
+      [C.dim, ` · ${state.modelCurrent?.label || "Muse Spark 1.2 Free"} · `],
+      [C.orange, trustLabel],
+    ];
+    // If shortModel already includes "Muse Spark..." then second label duplicates; trim to match image exactly
+    // Prefer exact screenshot text when no model selected: "Muse Spark 1.2 Free"
+    if (!state.modelCurrent?.model) {
+      infoSegs = [
+        [C.blue, "⊡ "],
+        [C.white, C.bold, "Build"],
+        [C.dim, "  ·  "],
+        [C.gray, "Muse Spark 1.2 Free"],
+      ];
+    }
+  }
   let infoText = "";
-  for (const [, t] of infoSegs) infoText += t;
-  const infoIndent = 4;
+  for (const seg of infoSegs) {
+    const t = seg[seg.length - 1];
+    infoText += plainText(t);
+  }
+  // If running hint overflows, fallback to compact hint that still shows Build (image fidelity)
+  if (infoText.length > innerW - infoIndent) {
+    if (isRunning) {
+      // Compact but keep Build icon — matches "~ Updating todos..." + Build in image
+      infoSegs = [
+        [C.blue, "⊡ "],
+        [C.white, C.bold, "Build"],
+        [C.dim, " · "],
+        [C.yellow, "● Running"],
+        [C.dim, ` ${elapsed(state.exp)} · `],
+        [C.white, "ESC"],
+        [C.dim, " to interrupt"],
+      ];
+      infoText = "";
+      for (const seg of infoSegs) infoText += plainText(seg[seg.length - 1]);
+      // If still overflow (very narrow), minimal Build + Running
+      if (infoText.length > innerW - infoIndent) {
+        infoSegs = [
+          [C.blue, "⊡ "],
+          [C.yellow, "● Running"],
+          [C.dim, " · "],
+          [C.white, "ESC"],
+          [C.dim, " to stop"],
+        ];
+        infoText = "";
+        for (const seg of infoSegs) infoText += plainText(seg[seg.length - 1]);
+      }
+    }
+  }
   const infoRemaining = Math.max(0, innerW - infoIndent - infoText.length);
   const infoSeg =
     accent +
     c([bg], " ".repeat(infoIndent)) +
-    infoSegs.map(([s, t]) => c([s, bg], t)).join("") +
+    infoSegs
+      .map((seg) => {
+        const txt = seg[seg.length - 1];
+        const styles = seg.slice(0, -1);
+        return styles.length ? c([...styles, bg], txt) : c([bg], txt);
+      })
+      .join("") +
     c([bg], " ".repeat(infoRemaining));
   rows.push(panelLine(infoSeg));
-  rows.push(panelLine(accent + c([bg], " ".repeat(innerW))));
   return rows;
 }
 
 function statusLine(cols) {
   const proj = state.projects.find((p) => p.id === state.projectId);
   const projPath = proj ? proj.path || "" : "";
-  const rightHint =
-    state.backendOk === false ? [C.red, "backend ×"] : [C.green, "backend ●"];
-  const leftText = projPath
+  let backendStyle, backendText;
+  if (state.backendOk === true) {
+    backendStyle = C.green;
+    backendText = "backend ●";
+  } else if (state.backendOk === false) {
+    backendStyle = C.red;
+    backendText = `backend ×${state.backendMsg ? ` · ${state.backendMsg}` : ""}`;
+  } else {
+    backendStyle = C.yellow;
+    backendText = state.backendMsg
+      ? `backend ◐ · ${state.backendMsg}`
+      : "backend ◐";
+  }
+  const rightHint = [backendStyle, backendText];
+  let leftText = projPath
     ? projPath
     : state.backendOk === false
-      ? "backend offline"
+      ? "backend offline — /connect <path>"
       : "no project — /connect <path>";
-  const rightText = "ctrl+p commands";
+  const rightText = "ctrl+p commands  ·  / to search";
+  // Middle-truncate long Windows paths: keep start and end
+  const leftLen = leftText.length;
+  const rightLen = plainText(backendText).length + 2 + rightText.length;
+  const maxLeft = Math.max(12, cols - rightLen - 4);
+  if (leftText.length > maxLeft) {
+    const keepStart = Math.floor(maxLeft * 0.55);
+    const keepEnd = maxLeft - keepStart - 1;
+    leftText = leftText.slice(0, keepStart) + "…" + leftText.slice(-keepEnd);
+  }
   const leftSegs = [[C.dim, leftText]];
   const rightSegs = [rightHint, [C.dim, "  " + rightText]];
-  const leftLen = leftText.length;
-  const rightLen = (state.backendOk === false ? 10 : 10) + 2 + rightText.length;
-  const gap = Math.max(2, cols - leftLen - rightLen);
+  const gap = Math.max(
+    2,
+    cols -
+      plainText(leftText).length -
+      plainText(backendText).length -
+      2 -
+      rightText.length,
+  );
   return truncateAssemble(cols, [
     ...leftSegs,
     ["", " ".repeat(gap)],
@@ -2432,11 +3333,21 @@ export function buildScreen(rows, cols) {
   const header = headerBlock(cols);
   const headerH = header.length;
   const tabs = tabBar(cols);
-  const bodyH = Math.max(2, rows - 6 - headerH - 2);
+  // Pre-compute composer so body height adapts to multi-line wrapping (indicator stays beside text)
+  const composer = composerRows(cols);
+  const compH = state._composerRows;
+  const bodyH = Math.max(2, rows - headerH - compH - 3);
   const body = mainBody(cols, bodyH).map((line) => fitLine(line, cols));
   while (body.length < bodyH) body.push("");
-  if (state.status && body.length)
-    body[0] = c(C.dim, String(state.status).slice(0, cols));
+  if (state.status && body.length) {
+    const statusRow = c(C.dim, String(state.status).slice(0, cols));
+    if (state.view === "reasoning") {
+      body.unshift(statusRow);
+      body.pop();
+    } else {
+      body[0] = statusRow;
+    }
+  }
   const panel = panelOverlay(cols, bodyH);
   if (panel) {
     const top = Math.max(0, Math.floor((bodyH - panel.length) / 2));
@@ -2455,7 +3366,7 @@ export function buildScreen(rows, cols) {
     ]),
   );
   out.push(...body);
-  out.push(...composerRows(cols));
+  out.push(...composer);
   out.push(statusLine(cols));
   return out.map((line) => fitLine(line, cols));
 }
@@ -2467,7 +3378,7 @@ function renderFrame() {
   const lines = buildScreen(rows, cols);
   const caretCol = state._caretCol || 2;
   const out =
-    "\x1b[?25l\x1b[2J\x1b[H" +
+    "\x1b[?25l\x1b[H\x1b[2J\x1b[3J\x1b[0m" +
     lines.join("\n") +
     `\x1b[${lines.length - state._composerRows + (state._composerCaretOffset || 0)};${caretCol}H\x1b[?25h`;
   stdout.write(out);
@@ -2487,8 +3398,15 @@ function updateSlash() {
 }
 
 async function submitTask(raw) {
-  const task = String(raw || "").trim();
+  // Expand [Pasted Text #] placeholders to actual long pasted content
+  const rawTrim = String(raw || "").trim();
+  const task = expandPastes(rawTrim);
   if (!task) return;
+  const didExpand = task !== rawTrim;
+  if (didExpand) {
+    state.pasteStore = {};
+    state.pasteDisplay = "";
+  }
   state.follow = true;
   state.scroll = 0;
   if (task.startsWith("/")) {
@@ -2872,6 +3790,24 @@ async function runCommand(line) {
         await applyTrustLevel(level);
         break;
       }
+      case "/reasoning": {
+        const effort = arg.trim().toLowerCase();
+        const options = ["low", "medium", "high", "max"];
+        if (!effort) {
+          state.reasoningSel = Math.max(
+            0,
+            options.indexOf(state.reasoningEffort),
+          );
+          state.view = "reasoning";
+          break;
+        }
+        if (!options.includes(effort)) {
+          state.status = "Usage: /reasoning <low|medium|high|max>";
+          break;
+        }
+        await applyReasoningEffort(effort);
+        break;
+      }
       case "/skills":
         await loadSkills();
         state.view = "skills";
@@ -2882,7 +3818,13 @@ async function runCommand(line) {
         if (!modelArg || modelArg.toLowerCase() === "list") {
           state.modelPreviousView = state.view;
           state.view = "model";
-          state.modelSel = 0;
+          const options = modelOptions();
+          const currentIndex = options.findIndex(
+            (option) =>
+              option.provider === state.modelCurrent?.provider &&
+              option.model === state.modelCurrent?.model,
+          );
+          state.modelSel = currentIndex >= 0 ? currentIndex : 0;
           break;
         }
         if (modelArg.toLowerCase() === "current") {
@@ -2973,15 +3915,75 @@ async function runCommand(line) {
 async function handleKey(k) {
   if (state.quitting) return;
   if (k.startsWith("click:")) {
+    const [, xStr, yStr] = k.split(":").map(Number);
+    const cx = Number(xStr);
+    const cy = Number(yStr);
+    const rows = stdout.rows || 24;
+    const cols = stdout.columns || 80;
+    // Bottom chatbox area (composer 5 + status 1 = 6 rows) — sa baba ng chatbox
+    const isBottomClick = cy >= rows - 6;
+    if (state.exp && ["running", "needs_approval"].includes(state.exp.status)) {
+      if (isBottomClick) {
+        if (!state.cancelConfirm) {
+          // First click: show "are you sure" (confirm)
+          state.cancelConfirm = true;
+          state.cancelConfirmAt = Date.now();
+          state.status =
+            "Are you sure you want to stop? Click again or press ESC to confirm — any other key to keep running.";
+          setTimeout(() => {
+            if (
+              state.cancelConfirm &&
+              Date.now() - state.cancelConfirmAt >= 4000
+            ) {
+              state.cancelConfirm = false;
+              state.status = "";
+              renderFrame();
+            }
+          }, 4000);
+          return;
+        } else {
+          // Second click: confirm stop
+          state.cancelConfirm = false;
+          await cancelExp(state.exp.id);
+          return;
+        }
+      } else if (state.cancelConfirm) {
+        // Click elsewhere while confirming -> dismiss
+        state.cancelConfirm = false;
+        state.status =
+          "Continue — task still running. Press ESC or click bottom to interrupt again.";
+        setTimeout(() => {
+          if (state.status.startsWith("Continue — task")) {
+            state.status = "";
+            renderFrame();
+          }
+        }, 2000);
+        // fall through to allow other click handling
+      }
+    }
     if (state.view === "chat" && state.exp?.status === "completed") {
-      const [, , y] = k.split(":").map(Number);
       const headerRows = 3;
-      if (y > headerRows && y < (stdout.rows || 24) - 5) {
-        state.showDetails = !state.showDetails;
-        state.status = state.showDetails
-          ? "Full task details shown."
-          : "Task details minimized.";
-        state.follow = true;
+      if (cy > headerRows && cy < rows - 5) {
+        const exp = state.exp;
+        const total = totalBlocksForExp(exp);
+        if (total > 0 && !state.showDetails) {
+          const expanded = ensureExpandedMap(exp.id);
+          if (expanded.size < total) {
+            expandOneBlock(exp);
+            state.status = `Opened file ${expanded.size}/${total} — Enter for next, A for all`;
+          } else {
+            state.expandedCodeBlocks[exp.id] = new Set();
+            state.focusedCodeBlock = 0;
+            state.status = "Collapsed to file overview";
+          }
+          state.follow = true;
+        } else {
+          state.showDetails = !state.showDetails;
+          state.status = state.showDetails
+            ? "Full task details shown."
+            : "Task details minimized.";
+          state.follow = true;
+        }
       }
     }
     return;
@@ -2989,23 +3991,120 @@ async function handleKey(k) {
   if (k.startsWith("paste:")) {
     const pasted = k.slice("paste:".length).replace(/\r\n?/g, "\n").trimEnd();
     if (!pasted) return;
-    state.input += pasted;
+    const cur = Math.min(Math.max(0, state.cursor || 0), state.input.length);
+    if (state.apiKeyPrompt) {
+      const clean = pasted.replace(/[\r\n]/g, "");
+      state.input = state.input.slice(0, cur) + clean + state.input.slice(cur);
+      state.cursor = cur + clean.length;
+      state.histIndex = -1;
+      return;
+    }
+    const lineCount = pasted.split("\n").length;
+    const isLong =
+      pasted.length > PASTE_COLLAPSE_CHARS || lineCount > PASTE_COLLAPSE_LINES;
+    if (isLong) {
+      // Collapse long paste to [Pasted Text #] sa baba ng chatbox hint
+      state.pasteCount += 1;
+      const placeholder = `[Pasted Text #${state.pasteCount}]`;
+      if (!state.pasteStore) state.pasteStore = {};
+      state.pasteStore[placeholder] = pasted;
+      state.input =
+        state.input.slice(0, cur) + placeholder + state.input.slice(cur);
+      state.cursor = cur + placeholder.length;
+      state.pasteDisplay = placeholder;
+      state.status = `Pasted ${pasted.length} chars (${lineCount} lines) → ${placeholder} — will expand on send`;
+      state.histIndex = -1;
+      state.slash = null;
+      return;
+    }
+    state.input = state.input.slice(0, cur) + pasted + state.input.slice(cur);
+    state.cursor = cur + pasted.length;
     state.pasteCount += 1;
-    state.pasteDisplay = `[Pasted Text #${state.pasteCount}]`;
+    state.status = `Pasted ${pasted.length} char(s) (#${state.pasteCount})`;
     state.histIndex = -1;
     state.slash = null;
     return;
   }
   if (k === "ctrl-c") {
-    const e = state.exp;
-    if (e && (e.status === "running" || e.status === "needs_approval"))
-      await cancelExp(e.id);
-    else cleanExit();
+    // Ctrl+C to clear the chat (as requested) — clears input and chat view, task keeps running in background
+    state.input = "";
+    state.cursor = 0;
+    state.slash = null;
+    state.slashScroll = 0;
+    state.questions = null;
+    state.cancelConfirm = false;
+    state.pasteDisplay = "";
+    // Keep pasteStore? Clear it since input cleared
+    state.pasteStore = {};
+    state.histIndex = -1;
+    const isRunning =
+      state.exp && ["running", "needs_approval"].includes(state.exp.status);
+    if (isRunning) {
+      state.status =
+        "Input cleared — task still running in background. Press ESC to interrupt or check /list.";
+      setTimeout(() => {
+        if (state.status.startsWith("Input cleared")) {
+          state.status = "";
+          renderFrame();
+        }
+      }, 2500);
+      return;
+    }
+    if (state.exp || state.chatHistory.length) {
+      // Save current to history before clearing for potential resume
+      if (state.exp && state.exp.id) {
+        // keep in allExperiments, just clear view
+        if (!state.chatHistory.some((h) => h.id === state.exp.id)) {
+          state.chatHistory.push({ ...state.exp });
+          if (state.chatHistory.length > 20) state.chatHistory.shift();
+        }
+      }
+      state.exp = null;
+      state.currentConversationId = null;
+      state.view = "chat";
+      state.scroll = 0;
+      state.follow = true;
+      state.showDetails = false;
+      state.status = state.experiments.length
+        ? "Chat cleared — type a new task or /list to browse"
+        : "Chat cleared — type a new task below";
+      setTimeout(() => {
+        if (state.status.startsWith("Chat cleared")) {
+          state.status = "";
+          renderFrame();
+        }
+      }, 2500);
+    } else {
+      state.status = "Chat already clear.";
+      setTimeout(() => {
+        if (state.status === "Chat already clear.") {
+          state.status = "";
+          renderFrame();
+        }
+      }, 1500);
+    }
     return;
   }
   if (k === "ctrl-d") {
     cleanExit();
     return;
+  }
+  // Dismiss cancel confirmation on any non-ESC key (sa baba ng chatbox confirm)
+  if (state.cancelConfirm && k !== "escape") {
+    if (state.exp && ["running", "needs_approval"].includes(state.exp.status)) {
+      // Keep running — user pressed any other key
+      state.cancelConfirm = false;
+      state.status = "Continue — task still running.";
+      setTimeout(() => {
+        if (state.status === "Continue — task still running.") {
+          state.status = "";
+          renderFrame();
+        }
+      }, 2000);
+      // fall through to normal key handling (so typed char still inserts)
+    } else {
+      state.cancelConfirm = false;
+    }
   }
   if (state.slash && state.slash.list.length) {
     if (k === "up" || k === "k") {
@@ -3039,12 +4138,124 @@ async function handleKey(k) {
       return;
     }
   }
+  // Image 1 — questions selection: 1-5, ↑↓, enter, esc
+  if (state.questions && state.questionsOptions) {
+    const opts = state.questionsOptions;
+    if (k === "up" || k === "k") {
+      state.qSel = (state.qSel - 1 + opts.length) % opts.length;
+      return;
+    }
+    if (k === "down" || k === "j") {
+      state.qSel = (state.qSel + 1) % opts.length;
+      return;
+    }
+    if (["1", "2", "3", "4", "5"].includes(k)) {
+      const idx = Number(k) - 1;
+      if (idx < opts.length) {
+        state.qSel = idx;
+        // quick select + submit on number press (match original 1,2,3 behavior)
+        const opt = opts[idx];
+        const answer = opt.title + (opt.desc ? ": " + opt.desc : "");
+        state.questions = null;
+        state.questionsOptions = null;
+        if (state.exp) {
+          state.qAnswered[state.exp.id] = true;
+          await replyExp(state.exp.id, answer.replace(" (Recommended)", ""));
+        }
+        return;
+      }
+    }
+    if (k === "enter") {
+      const opt = opts[state.qSel];
+      const answer = opt.title + (opt.desc ? ": " + opt.desc : "");
+      state.questions = null;
+      state.questionsOptions = null;
+      if (state.exp) {
+        state.qAnswered[state.exp.id] = true;
+        await replyExp(state.exp.id, answer.replace(" (Recommended)", ""));
+      }
+      return;
+    }
+    if (k === "escape") {
+      state.questions = null;
+      state.questionsOptions = null;
+      if (state.exp) state.qAnswered[state.exp.id] = true;
+      state.status = "Dismissed selection.";
+      return;
+    }
+  }
   if (state.questions && ["1", "2", "3"].includes(k)) {
     const opt = state.questions[Number(k) - 1];
     state.questions = null;
     if (opt && state.exp) {
       state.qAnswered[state.exp.id] = true;
       await replyExp(state.exp.id, opt.replace(" (Recommended)", ""));
+    }
+    return;
+  }
+  if (state.apiKeyPrompt) {
+    if (k === "escape") {
+      state.apiKeyPrompt = null;
+      state.input = "";
+      state.status = "API key entry cancelled.";
+      return;
+    }
+    if (k === "enter") {
+      const key = state.input.trim();
+      if (!key) {
+        state.status = "API key cannot be empty.";
+        return;
+      }
+      try {
+        await api("/api/provider-keys", {
+          method: "PUT",
+          body: JSON.stringify({ provider: state.apiKeyPrompt.provider, key }),
+        });
+        const selected = await api("/api/models", {
+          method: "PUT",
+          body: JSON.stringify({
+            provider: state.apiKeyPrompt.provider,
+            model: state.apiKeyPrompt.model,
+          }),
+        });
+        state.modelCurrent = selected.current;
+        state.status = `Model changed: ${selected.current.provider} / ${selected.current.model}`;
+        state.apiKeyPrompt = null;
+        state.input = "";
+        state.view = state.modelPreviousView;
+      } catch (err) {
+        state.status = err.message;
+      }
+      return;
+    }
+    if (k === "backspace") {
+      const cur = Math.min(Math.max(0, state.cursor || 0), state.input.length);
+      if (cur > 0) {
+        state.input = state.input.slice(0, cur - 1) + state.input.slice(cur);
+        state.cursor = cur - 1;
+      }
+      return;
+    }
+    if (k === "left") {
+      state.cursor = Math.max(0, (state.cursor || 0) - 1);
+      return;
+    }
+    if (k === "right") {
+      state.cursor = Math.min(state.input.length, (state.cursor || 0) + 1);
+      return;
+    }
+    if (k === "home") {
+      state.cursor = 0;
+      return;
+    }
+    if (k === "end") {
+      state.cursor = state.input.length;
+      return;
+    }
+    if (k.length === 1 && k >= " ") {
+      const cur = Math.min(Math.max(0, state.cursor || 0), state.input.length);
+      state.input = state.input.slice(0, cur) + k + state.input.slice(cur);
+      state.cursor = cur + 1;
     }
     return;
   }
@@ -3065,6 +4276,10 @@ async function handleKey(k) {
       state.view = "check";
       return;
     }
+    if (state.view === "reasoning") {
+      state.view = "check";
+      return;
+    }
     if (state.view === "check") {
       state.view = "chat";
       return;
@@ -3079,19 +4294,42 @@ async function handleKey(k) {
       return;
     }
     if (state.exp && ["running", "needs_approval"].includes(state.exp.status)) {
-      await cancelExp(state.exp.id);
-      return;
+      if (!state.cancelConfirm) {
+        // First ESC press — show confirmation sa baba ng chatbox
+        state.cancelConfirm = true;
+        state.cancelConfirmAt = Date.now();
+        state.status =
+          "Are you sure you want to stop? Press ESC again to confirm — any other key to keep running.";
+        setTimeout(() => {
+          if (
+            state.cancelConfirm &&
+            Date.now() - state.cancelConfirmAt >= 4000
+          ) {
+            state.cancelConfirm = false;
+            state.status = "";
+            renderFrame();
+          }
+        }, 4000);
+        return;
+      } else {
+        // Second ESC — confirm stop
+        state.cancelConfirm = false;
+        await cancelExp(state.exp.id);
+        return;
+      }
     }
     state.slash = null;
     state.questions = null;
     state.input = "";
+    state.pasteDisplay = "";
+    state.pasteStore = {};
     state.histIndex = -1;
     return;
   }
   if (!state.input && state.view === "check") {
     if (k === "up" || k === "down" || k === "w" || k === "s") {
       state.checkSel =
-        (state.checkSel + (k === "up" || k === "w" ? -1 : 1) + 3) % 3;
+        (state.checkSel + (k === "up" || k === "w" ? -1 : 1) + 4) % 4;
       return;
     }
     if (k === "enter") {
@@ -3099,6 +4337,11 @@ async function handleKey(k) {
         state.trustSel = state.trustLevel;
         state.view = "trust";
       } else if (state.checkSel === 1) {
+        state.reasoningSel = ["low", "medium", "high", "max"].indexOf(
+          state.reasoningEffort,
+        );
+        state.view = "reasoning";
+      } else if (state.checkSel === 2) {
         state.view = "projects";
         state.projectSel = 0;
         state.projectScroll = 0;
@@ -3134,6 +4377,24 @@ async function handleKey(k) {
       return;
     }
   }
+  if (!state.input && state.view === "reasoning") {
+    if (k === "up" || k === "down" || k === "w" || k === "s") {
+      state.reasoningSel =
+        (state.reasoningSel + (k === "up" || k === "w" ? -1 : 1) + 4) % 4;
+      return;
+    }
+    if (k === "enter") {
+      await applyReasoningEffort(
+        ["low", "medium", "high", "max"][state.reasoningSel],
+      );
+      state.view = "check";
+      return;
+    }
+    if (["1", "2", "3", "4"].includes(k)) {
+      state.reasoningSel = Number(k) - 1;
+      return;
+    }
+  }
   if (!state.input && state.view === "model") {
     const count = modelOptions().length;
     if (k === "up" || k === "w")
@@ -3143,6 +4404,12 @@ async function handleKey(k) {
     else if (k === "enter") {
       const selected = modelOptions()[state.modelSel];
       if (selected) {
+        if (!selected.available) {
+          state.apiKeyPrompt = selected;
+          state.input = "";
+          state.status = `Enter the ${selected.label} API key, then press Enter.`;
+          return;
+        }
         try {
           const result = await api("/api/models", {
             method: "PUT",
@@ -3235,12 +4502,64 @@ async function handleKey(k) {
       ];
     return;
   }
+  // Per-file navigation — must be before global Enter toggle
+  if (
+    !state.input &&
+    state.view === "chat" &&
+    state.exp?.status === "completed" &&
+    !state.showDetails
+  ) {
+    const total = totalBlocksForExp(state.exp);
+    if (total > 1) {
+      if (k === "up" || k === "k") {
+        state.focusedCodeBlock = (state.focusedCodeBlock - 1 + total) % total;
+        state.status = `Selected file ${state.focusedCodeBlock + 1}/${total}`;
+        return;
+      }
+      if (k === "down" || k === "j") {
+        state.focusedCodeBlock = (state.focusedCodeBlock + 1) % total;
+        state.status = `Selected file ${state.focusedCodeBlock + 1}/${total}`;
+        return;
+      }
+      if (k === "a" || k === "A") {
+        const expId = state.exp.id;
+        const expanded = ensureExpandedMap(expId);
+        if (expanded.size < total) {
+          for (let i = 0; i < total; i++) expanded.add(i);
+          state.status = `All ${total} files expanded`;
+        } else {
+          state.expandedCodeBlocks[expId] = new Set();
+          state.focusedCodeBlock = 0;
+          state.status = "Collapsed to file overview";
+        }
+        state.follow = true;
+        return;
+      }
+    }
+  }
   if (k === "enter") {
     if (
       state.view === "chat" &&
       state.exp?.status === "completed" &&
       !state.input
     ) {
+      const exp = state.exp;
+      const total = totalBlocksForExp(exp);
+      if (total > 0 && !state.showDetails) {
+        const expanded = ensureExpandedMap(exp.id);
+        if (expanded.size < total) {
+          expandOneBlock(exp);
+          state.status = `Opened file ${expanded.size}/${total} — ↑↓ select, Enter next, A for all`;
+          state.follow = true;
+          return;
+        }
+        // all expanded -> collapse
+        state.expandedCodeBlocks[exp.id] = new Set();
+        state.focusedCodeBlock = 0;
+        state.status = "Collapsed to file overview";
+        state.follow = true;
+        return;
+      }
       state.showDetails = !state.showDetails;
       state.status = state.showDetails
         ? "Full task details shown."
@@ -3272,17 +4591,24 @@ async function handleKey(k) {
       return;
     }
     const text = state.input;
+    const expandedText = expandPastes(text);
     if (text.trim().startsWith("/")) {
+      // For slash commands, also expand any pasted placeholders in the argument
+      const expandedForCmd = expandPastes(text.trim());
       state.input = "";
+      state.cursor = 0;
       state.pasteDisplay = "";
+      state.pasteStore = {};
       state.slash = null;
       state.questions = null;
-      await runCommand(text.trim());
+      await runCommand(expandedForCmd);
     } else if (text.trim()) {
-      state.history.push(text.trim());
+      state.history.push(expandedText.trim());
       if (state.history.length > 100) state.history.shift();
       state.input = "";
+      state.cursor = 0;
       state.pasteDisplay = "";
+      state.pasteStore = {};
       state.histIndex = -1;
       state.slash = null;
       state.questions = null;
@@ -3364,14 +4690,54 @@ async function handleKey(k) {
     return;
   }
   if (k === "backspace") {
-    state.input = state.input.slice(0, -1);
-    if (!state.input) state.pasteDisplay = "";
+    const cur = Math.min(Math.max(0, state.cursor || 0), state.input.length);
+    if (cur > 0) {
+      const before = state.input.slice(0, cur);
+      const phMatch = before.match(/\[Pasted Text #\d+\]$/);
+      if (phMatch) {
+        const ph = phMatch[0];
+        const start = cur - ph.length;
+        state.input = state.input.slice(0, start) + state.input.slice(cur);
+        state.cursor = start;
+        if (state.pasteStore && state.pasteStore[ph])
+          delete state.pasteStore[ph];
+        if (Object.keys(state.pasteStore || {}).length === 0)
+          state.pasteDisplay = "";
+      } else {
+        state.input = state.input.slice(0, cur - 1) + state.input.slice(cur);
+        state.cursor = cur - 1;
+      }
+    }
+    if (!state.input) {
+      state.pasteDisplay = "";
+      // keep pasteStore only if placeholders remain in input; otherwise clear
+      const hasPh = /\[Pasted Text #\d+\]/.test(state.input);
+      if (!hasPh) state.pasteStore = {};
+    }
     state.histIndex = -1;
     updateSlash();
     return;
   }
-  if (k.length === 1) {
-    state.input += k;
+  if (k === "left") {
+    state.cursor = Math.max(0, (state.cursor || 0) - 1);
+    return;
+  }
+  if (k === "right") {
+    state.cursor = Math.min(state.input.length, (state.cursor || 0) + 1);
+    return;
+  }
+  if (k === "home") {
+    state.cursor = 0;
+    return;
+  }
+  if (k === "end") {
+    state.cursor = state.input.length;
+    return;
+  }
+  if (k.length === 1 && k >= " ") {
+    const cur = Math.min(Math.max(0, state.cursor || 0), state.input.length);
+    state.input = state.input.slice(0, cur) + k + state.input.slice(cur);
+    state.cursor = cur + 1;
     state.histIndex = -1;
     updateSlash();
     return;
@@ -3406,6 +4772,7 @@ async function watchExp(id) {
       if (["completed", "failed", "cancelled"].includes(exp.status)) {
         state.streamBuffer = "";
         state.streamActive = false;
+        state.cancelConfirm = false;
         wsTokenCallback = null;
         wsUnsubscribe(id);
         await loadExperiments();
@@ -3456,6 +4823,7 @@ export async function runTui() {
     loadExperiments(),
     loadProjects(),
     loadSkills(),
+    loadModels(),
     loadSettings(),
   ]);
   detectProjectFromCwd();

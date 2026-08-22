@@ -5,6 +5,8 @@ import {
   ProviderError,
   GeminiProvider,
   OpenRouterProvider,
+  BaiProvider,
+  OpenCodeZenProvider,
   withTimeout,
 } from "../aiProviders.js";
 
@@ -199,6 +201,35 @@ test("provider selection: AI_PROVIDER=openrouter with configurable model", () =>
     OPENROUTER_MODEL: "my/custom:free",
   });
   assert.equal(router.providers[0].model, "my/custom:free");
+});
+
+test("provider selection: B.AI uses separate OpenAI-compatible settings", () => {
+  const router = createRouter({
+    AI_PROVIDER: "bai",
+    AI_FALLBACK_PROVIDER: "none",
+    BAI_API_KEY: "bai-key",
+    BAI_BASE_URL: "https://bai.test/v1",
+    BAI_MODEL: "bai-model",
+  });
+  assert.equal(router.providers[0].id, "bai");
+  assert.equal(router.providers[0].model, "bai-model");
+  const catalog = router.modelCatalog();
+  const bai = catalog.find((entry) => entry.provider === "bai");
+  assert.equal(bai.models[0].name, "bai-model");
+  assert.equal(bai.available.available, true);
+});
+
+test("provider selection: OpenCode Zen uses its own endpoint and model", () => {
+  const router = createRouter({
+    AI_PROVIDER: "opencode",
+    AI_FALLBACK_PROVIDER: "none",
+    OPENCODE_API_KEY: "zen-key",
+    OPENCODE_BASE_URL: "https://opencode.test/zen/v1",
+    OPENCODE_MODEL: "deepseek-v4-flash",
+  });
+  assert.equal(router.providers[0].id, "opencode");
+  assert.equal(router.providers[0].model, "deepseek-v4-flash");
+  assert.equal(router.modelCatalog().find((entry) => entry.provider === "opencode").label, "OpenCode Zen");
 });
 
 test("error normalization: 401/402/429/5xx/timeout map to codes", async () => {

@@ -9,13 +9,7 @@ export class BrainstormingSkill extends BaseSkill {
   static name = "brainstorming";
   static description = "Iterative brainstorming for hard problems — generates, critiques, and refines ideas";
   static triggers = [
-    /brainstorm|come up with (some |a few )?(ideas|solutions|options)/i,
-    /think of (some |different )?(ideas|solutions|options|approaches)/i,
-    /what are (some |my )?(options|approaches|alternatives)/i,
-    /weigh (the |up )(options|approaches|alternatives)/i,
-    /design (a|an) (solution|system|architecture|feature|workflow)/i,
-    /how (?:should|could|would) (?:I|we) (?:approach|design|structure|build)/i,
-    /brainstorm/i,
+    /\bbrainstorm(ing)?\b/i,
   ];
   static tools = ["read_file", "search_files", "search_web"];
   static riskLevel = "low";

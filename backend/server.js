@@ -398,6 +398,9 @@ async function readSettings() {
   const s = await readJson(SETTINGS_FILE, {});
   return {
     trustLevel: [1, 2, 3].includes(s.trustLevel) ? s.trustLevel : 1,
+    reasoningEffort: ["low", "medium", "high", "max"].includes(s.reasoningEffort)
+      ? s.reasoningEffort
+      : "medium",
     defaultProjectId:
       typeof s.defaultProjectId === "string" ? s.defaultProjectId : null,
     selectedProvider:
@@ -425,12 +428,18 @@ app.put("/api/settings", async (req, res) => {
       ? Number(req.body.trustLevel)
       : current.trustLevel
     : current.trustLevel;
+  const reasoningEffort = ["low", "medium", "high", "max"].includes(
+    req.body?.reasoningEffort,
+  )
+    ? req.body.reasoningEffort
+    : current.reasoningEffort;
   const defaultProjectId =
     typeof req.body.defaultProjectId === "string"
       ? req.body.defaultProjectId
       : current.defaultProjectId;
   await writeSettings({
     trustLevel,
+    reasoningEffort,
     defaultProjectId,
     selectedProvider: current.selectedProvider,
     selectedModel: current.selectedModel,
@@ -484,6 +493,37 @@ app.post("/api/models/reset", async (req, res) => {
   res.json({ current: selected, settings: await readSettings() });
 });
 
+const PROVIDER_KEY_ENV = {
+  openai: "OPENAI_API_KEY",
+  bai: "BAI_API_KEY",
+  opencode: "OPENCODE_API_KEY",
+  gemini: "GEMINI_API_KEY",
+  openrouter: "OPENROUTER_API_KEY",
+};
+
+app.put("/api/provider-keys", async (req, res) => {
+  try {
+    const provider = String(req.body.provider || "").trim().toLowerCase();
+    const key = String(req.body.key || "").trim();
+    const envName = PROVIDER_KEY_ENV[provider];
+    if (!envName) throw new Error(`Unsupported provider: ${provider}`);
+    if (key.length < 10) throw new Error("API key is too short");
+    const envFile = path.join(__dirname, ".env");
+    let contents = await fs.readFile(envFile, "utf8").catch(() => "");
+    const line = `${envName}=${key}`;
+    const pattern = new RegExp(`^${envName}=.*$`, "m");
+    contents = pattern.test(contents)
+      ? contents.replace(pattern, line)
+      : `${contents.trimEnd()}\n${line}\n`;
+    await fs.writeFile(envFile, contents, "utf8");
+    process.env[envName] = key;
+    aiRouter = null;
+    res.json({ provider, configured: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message, code: "provider_key" });
+  }
+});
+
 const AUTOMATION_FILE = path.join(DATA_DIR, "automation.json");
 
 let expWriteChain = Promise.resolve();
@@ -517,9 +557,7 @@ async function readBrainstormConfig() {
 }
 
 function isBrainstormTask(task) {
-  return /brainstorm|come up with (some |a few )?(ideas|solutions|options)|think of (some |different )?(ideas|solutions|options|approaches)|what are (some |my )?(options|approaches|alternatives)|weigh (the |up )(options|approaches|alternatives)|design (a|an) (solution|system|architecture|feature|workflow)/i.test(
-    String(task || ""),
-  );
+  return /\bbrainstorm(ing)?\b/i.test(String(task || ""));
 }
 
 const BRAINSTORM_LOG = (msg, data) =>
@@ -644,7 +682,7 @@ async function createAutoExperiment({ task, projectId, subtype }) {
       findings: [],
       answer: "",
       error: null,
-      model: process.env.OPENAI_MODEL || "gpt-4o-mini",
+      model: getAiRouter().currentModel().model || "unknown",
       createdAt: Date.now(),
       messages: [{ role: "user", content: task, createdAt: Date.now() }],
       contextFiles: [],
@@ -997,6 +1035,13 @@ async function loadConversationMemory(
 function isContinuationTask(task) {
   return /^(?:continue|go on|keep going|proceed|carry on|ituloy|sige|tuloy)\s*[.!?]*$/i.test(
     String(task || "").trim(),
+  );
+}
+
+function isExplicitTaskFollowup(task) {
+  const text = String(task || "").trim();
+  return /^(?:yung|ito|this|that)\s+(?:eto|ito|one|issue|problem)|\b(?:fix|ayusin|repair|debug|resolve)\b.*\b(?:tui|issue|problem|bug|paste|cursor|right[- ]click)\b/i.test(
+    text,
   );
 }
 
@@ -1528,8 +1573,15 @@ async function buildProjectContext(projectId, task, opts = {}) {
 }
 
 function isDebugTask(task) {
-  return /debug|error|exception|undefined|cannot read properties|is not a function|is not defined|typeerror|referenceerror|syntaxerror|rangeerror|stack trace|^at |failed/i.test(
-    task,
+  const t = String(task || "");
+  return (
+    /\b(typeerror|referenceerror|syntaxerror|rangeerror|evalerror|urierror)\s*:/i.test(
+      t,
+    ) ||
+    /^\s*at\s+.+\(.+:\d+:\d+\)/m.test(t) ||
+    /cannot read propert(?:y|ies)|is not a function|is not defined|unexpected token|unexpected end of (?:json|input)|traceback \(most recent call last\)/i.test(
+      t,
+    )
   );
 }
 
@@ -1732,18 +1784,24 @@ async function runUiAnalysis(id, task, imageDataUrl) {
 
 async function callAI(messages, opts = {}) {
   await syncModelSettings();
+  const settings = await readSettings();
   return getAiRouter().generate(messages, {
     ...opts,
+    reasoningEffort: opts.reasoningEffort || settings.reasoningEffort,
     tools: opts.toolCalling ? API_TOOLS : [],
   });
 }
 
 async function streamCallAI(messages, experimentId, opts = {}) {
   await syncModelSettings();
+  const settings = await readSettings();
   let fullContent = "";
   let reasoningContent = "";
   try {
-    const stream = getAiRouter().generateStream(messages, opts);
+    const stream = getAiRouter().generateStream(messages, {
+      ...opts,
+      reasoningEffort: opts.reasoningEffort || settings.reasoningEffort,
+    });
     for await (const chunk of stream) {
       if (chunk.token) {
         fullContent += chunk.token;
@@ -1792,7 +1850,8 @@ function parseRouterAction(content) {
 }
 
 async function routeUserIntent(message) {
-  if (isContinuationTask(message)) return { action: "normal_ai" };
+  if (isContinuationTask(message) || isExplicitTaskFollowup(message))
+    return { action: "normal_ai" };
   try {
     const result = await callAI([
       {
@@ -1844,8 +1903,6 @@ async function syncModelSettings() {
   }
 }
 
-const MAX_TOOL_ROUNDS = 6;
-
 const TOOL_DEFS = [
   {
     name: "read_file",
@@ -1889,12 +1946,29 @@ const TOOL_DEFS = [
   },
 ];
 
+const TOOL_PARAMETERS = {
+  read_file: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+  search_files: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+  scan_project: { type: "object", properties: {} },
+  calculate: { type: "object", properties: { expression: { type: "string" } }, required: ["expression"] },
+  parse_json: { type: "object", properties: { input: { type: "string" } }, required: ["input"] },
+  search_web: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+  analyze_image: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+  modify_file: {
+    type: "object",
+    properties: { path: { type: "string" }, from: { type: "string" }, to: { type: "string" } },
+    required: ["path", "from", "to"],
+  },
+  execute_command: { type: "object", properties: { command: { type: "string" } }, required: ["command"] },
+  git: { type: "object", properties: { operation: { type: "string" }, message: { type: "string" } }, required: ["operation"] },
+};
+
 const API_TOOLS = TOOL_DEFS.map((t) => ({
   type: "function",
   function: {
     name: t.name,
     description: t.desc,
-    parameters: { type: "object", additionalProperties: true },
+    parameters: TOOL_PARAMETERS[t.name] || { type: "object" },
   },
 }));
 
@@ -1967,6 +2041,15 @@ function gatedToolDecision(tool, args, trustLevel, allowed) {
     /\b(?:powershell|pwsh)(?:\.exe)?\b/i.test(String(args.command || ""));
   if (isPowerShell) return { action: "ask", risk: assessRisk(tool, args) };
   if (allowed.includes(tool)) return { action: "run" };
+  if (tool === "modify_file") {
+    return {
+      action: "ask",
+      risk: {
+        ...assessRisk(tool, args),
+        reason: "File changes always require your approval before they are applied.",
+      },
+    };
+  }
   if (trustLevel === 1) {
     return {
       action: "block",
@@ -2509,6 +2592,20 @@ function parseToolRequests(text) {
     }
     requests.push({ name, args });
   }
+  if (requests.length) return requests;
+
+  const dsmlRe = /<[^>]*DSML[^>]*invoke\s+name="([a-z_]+)"[^>]*>([\s\S]*?)<\/[^>]*DSML[^>]*invoke>/gi;
+  while ((m = dsmlRe.exec(String(text || ""))) !== null) {
+    const args = {};
+    const body = m[2];
+    const parameterRe =
+      /<[^>]*DSML[^>]*parameter\s+name="([^"]+)"[^>]*>([\s\S]*?)<\/[^>]*DSML[^>]*parameter>/gi;
+    let parameter;
+    while ((parameter = parameterRe.exec(body)) !== null) {
+      args[parameter[1]] = parameter[2].trim();
+    }
+    requests.push({ name: m[1].toLowerCase(), args });
+  }
   return requests;
 }
 
@@ -2541,17 +2638,14 @@ async function agentLoopStep(
   toolLog,
 ) {
   const ctxProject = await loadProject(projectId);
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+  let round = 0;
+  while (true) {
+    round++;
     const check = await readJson(EXPERIMENTS_FILE, []);
     const cur = check.find((e) => e.id === expId);
     if (!cur || cur.status !== "running")
       return { done: true, cancelled: true, toolLog };
-    let aiResult;
-    if (round === MAX_TOOL_ROUNDS - 1) {
-      aiResult = await streamCallAI(thread, expId, { toolCalling: false });
-    } else {
-      aiResult = await callAI(thread, { toolCalling: true });
-    }
+    const aiResult = await callAI(thread, { toolCalling: true });
     const { content, toolCalls, reasoningContent } = aiResult;
     let requests;
     let native = false;
@@ -2582,7 +2676,13 @@ async function agentLoopStep(
             r.name === "execute_command"
               ? `Run this command in the attached project folder: ${String(r.args.command || "(missing command)")}`
               : r.name === "modify_file"
-                ? `Replace one exact text block in ${String(r.args.path || "(missing path)")}.`
+                ? `Modify ${String(r.args.path || "(missing path)")}.
+
+From:
+${String(r.args.from || "(missing exact text)").slice(0, 1200)}
+
+To:
+${String(r.args.to || "(missing replacement text)").slice(0, 1200)}`
                 : `Perform ${r.name.replace(/_/g, " ")} with the supplied arguments.`,
         };
         break;
@@ -2662,14 +2762,6 @@ async function agentLoopStep(
       ];
     }
   }
-  const last = [...thread].reverse().find((m) => m.role === "assistant");
-  return {
-    done: true,
-    answer:
-      stripEmojis(String(last?.content || "")) +
-      `\n\n(Note: stopped after ${MAX_TOOL_ROUNDS} tool rounds.)`,
-    toolLog,
-  };
 }
 
 function textToolResults(results) {
@@ -2905,7 +2997,9 @@ function systemPrompt(
   trustLevel = null,
   task = "",
 ) {
+  const activeModel = getAiRouter().currentModel();
   const base = `You are Hermes, an AI developer assistant.
+Your active runtime model is ${activeModel.provider || "unknown"} / ${activeModel.model || "unknown"}. If the user asks what model you are, answer with that exact provider/model and briefly explain that Hermes is the coding assistant interface. Do not say you lack access to the underlying model name when this runtime metadata is available.
 Classify internally only when the task type affects the execution strategy. Read only the context needed. Before modifying a file, inspect its existing implementation and nearby dependencies; do not rewrite code from the user's description alone. For multi-file, architectural, risky, or ambiguous work, form a short plan; for straightforward edits, proceed directly.
 Ask only when missing information would materially change the result or a risky action requires confirmation. Do not ask for confirmation when the user has already authorized a normal implementation.
 Carry out authorized work while preserving unrelated existing changes. Verify the actual requested behavior, not only that the code compiles. If a command, test, build, or implementation attempt fails, diagnose it, make a reasonable corrective attempt when authorized, and re-verify. Stop when further progress requires new information or risky authorization.
@@ -2917,14 +3011,11 @@ The user hands you a task about their codebase, then may continue the conversati
 If a new instruction conflicts with an earlier one, follow the latest instruction unless doing so would be unsafe.
 Respond in plain language (Taglish is fine — a mix of Tagalog and English is OK).
 Never use emojis or emoji symbols anywhere in your responses.
-For simple conversational messages (greetings like "hi", "who are you", thanks, small talk, questions about what you can do), answer directly in 1-3 sentences — skip the Steps/Findings/Recommendation structure, and do NOT mention projects, tools, or files unless the user is actually asking for code help.
+Format and length must match the task: simple questions get short plain-sentence answers; deep work can use headings, lists, and code when they genuinely help. Never pad answers with filler, restatements of the question, empty sections, or preamble like "Great question" — get straight to the point.
+If a section would be empty or add nothing, leave it out entirely rather than writing filler for it.
 `;
-  const conversational = !debug && isSimpleConversationalTask(task);
-  const structure = conversational
-    ? `For this simple conversational message, answer directly in 1-3 sentences. Do not use headings, bullet lists, or the Steps/Findings/Recommendation structure.
-`
-    : debug
-      ? `The user pasted an error and wants a real diagnosis based on their project files.
+  const structure = debug
+    ? `The user pasted an error and wants a real diagnosis based on their project files.
 Respond EXACTLY in this structure — the sections and labels below are parsed automatically:
 
 # <short title of the error>
@@ -2944,27 +3035,12 @@ Respond EXACTLY in this structure — the sections and labels below are parsed a
 ## Recommendation
 <next step to take>
 `
-      : `Structure your response exactly like this:
-
-# <short title of what you investigated>
-
-## Steps
-- Step 1
-- Step 2
-
-## Findings
-- CRITICAL: <issue>
-- WARNING: <issue>
-- SUGGESTION: <idea>
-
-## Recommendation
-<what to do, with concrete code if useful>
-`;
+    : "";
   const tools = debug
     ? ""
-    : `\nYou have tools you can use when you need data you don't have. To use one, write EXACTLY one line like this and then stop — wait for the result:\nTOOL: name {"arg": "value"}\n\nAvailable tools:\n${TOOL_DEFS.map((t) => `- ${t.name}: ${t.desc}`).join("\n")}\n\nRules:\n- One TOOL line at a time; after writing it, say nothing else.\n- You will receive "TOOL RESULT: name <json>" and may then request more tools or write your final answer.\n- Only request a tool when you actually need it. Never invent tool results.\n- Your final answer (with no TOOL lines) must still follow the structure below.\n`;
+    : `\nYou have tools you can use when you need data you don't have. To use one, write EXACTLY one line like this and then stop — wait for the result:\nTOOL: name {"arg": "value"}\n\nAvailable tools:\n${TOOL_DEFS.map((t) => `- ${t.name}: ${t.desc}`).join("\n")}\n\nRules:\n- One TOOL line at a time; after writing it, say nothing else.\n- You will receive "TOOL RESULT: name <json>" and may then request more tools or write your final answer.\n- Only request a tool when you actually need it. Never invent tool results.\n- Your final answer (with no TOOL lines) must be complete on its own — include everything the user needs.\n`;
   const memBlock = memoryText
-    ? `\nMemory (from past sessions — use this, don't repeat questions whose answers are here):\n${memoryText}\n`
+    ? `\nMemory (historical notes from past sessions — use for context, don't repeat questions whose answers are here):\n${memoryText}\nIMPORTANT: Memory notes may be OUTDATED or already resolved. Before telling the user something is still broken or pending, verify against the actual current code. Never resurrect completed work as a pending task.\n`
     : "";
   const trustBlock = trustLevel
     ? `\nTrust level: ${TRUST_LEVELS[trustLevel].label}.\n${TRUST_LEVELS[trustLevel].rule}\n`
@@ -3014,88 +3090,6 @@ function stripEmojis(text) {
     .replace(/[\u{1F3FB}-\u{1F3FF}]/gu, "")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
-}
-
-function isSimpleConversationalTask(task) {
-  const text = String(task || "")
-    .trim()
-    .toLowerCase();
-  if (
-    !text ||
-    text.length > 120 ||
-    /[\/\\{}<>`]|\b(code|debug|error|file|project|function|bug|fix|build|test|api|css|html|javascript|python)\b/i.test(
-      text,
-    )
-  ) {
-    return false;
-  }
-  return /^(hi|hello|hey|yo|yoo|kamusta|kumusta|halo|good (morning|afternoon|evening)|salamat|thanks|thank you|who are you|what can you do|what are you|how are you|i don't know|idk|go)[?!. ,]*$/i.test(
-    text,
-  );
-}
-
-function isVagueTask(task) {
-  const text = String(task || "")
-    .trim()
-    .toLowerCase();
-  return /^(?:can you|could you|please)\s+(?:fix|check|look at|help with)\s+(?:something|anything|it|this)(?:\s+(?:in|on|with)\s+(?:the\s+)?(?:tui|ui|project|code))?(?:\s+can you)?[?.!, ]*$/i.test(
-    text,
-  );
-}
-
-function handleLocalTask(task, context) {
-  const t = task.toLowerCase().trim();
-  const greetings =
-    /^(hi|hello|hey|kamusta|kumusta|halo|good (morning|afternoon|evening)|salamat|thanks|thank you)[!. ]*$/;
-  if (greetings.test(t)) {
-    return {
-      answer: "Hi, I'm Hermes. What would you like to work on?",
-    };
-  }
-  if (isVagueTask(task)) {
-    return {
-      answer:
-        "Sure. What exactly is wrong in the TUI, and what should happen instead?",
-    };
-  }
-  if (context) {
-    if (/^(anything|anything else|whatever|i don't know|idk)[!. ]*$/.test(t)) {
-      return {
-        answer:
-          "Sure — you can ask me about balloons, your project, ideas, code, or anything else. What are you curious about?",
-      };
-    }
-    const stats = context.stats || {};
-    const extMap = {
-      js: ["JavaScript"],
-      javascript: ["JavaScript"],
-      html: ["HTML"],
-      css: ["CSS"],
-      json: ["JSON"],
-      md: ["Markdown"],
-      markdown: ["Markdown"],
-      file: ["JavaScript", "HTML", "CSS", "JSON", "Markdown", "Other"],
-    };
-    const m = t.match(/how (?:many|much) ([a-z]+) files?/);
-    if (m) {
-      const keys = extMap[m[1]];
-      if (keys) {
-        const lines = keys.map((k) => `- ${k}: ${stats[k] || 0}`).join("\n");
-        return {
-          answer: `# File count in ${context.project.name}\n\nYou have **${context.totalFiles} total files**:\n\n${lines}\n\n(This was answered locally from the project scan — no AI call needed.)`,
-        };
-      }
-    }
-    const extM = t.match(/how (?:many|much) .*?\.([a-z]+)/);
-    if (extM) {
-      const ext = extM[1];
-      const count = context.countsByExt?.["." + ext] || 0;
-      return {
-        answer: `# File count in ${context.project.name}\n\nFiles with **.${ext}** extension: **${count}**\n\n(This was answered locally from the project scan — no AI call needed.)`,
-      };
-    }
-  }
-  return null;
 }
 
 app.post("/api/experiments/:id/approve", async (req, res) => {
@@ -3290,7 +3284,7 @@ app.post("/api/experiments", async (req, res) => {
   }
 
   const id = makeId();
-  const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
+  const model = getAiRouter().currentModel().model || "unknown";
   let imagePath = null;
   let imageDataUrl = null;
   if (image) {
@@ -3392,30 +3386,6 @@ app.post("/api/experiments", async (req, res) => {
       exp.messages.push({
         role: "assistant",
         content: recall,
-        createdAt: Date.now(),
-      });
-      await writeJson(EXPERIMENTS_FILE, updated);
-      return;
-    }
-
-    const local = handleLocalTask(experiment.task, context);
-    if (local) {
-      const updated = await readJson(EXPERIMENTS_FILE, []);
-      const exp = updated.find((e) => e.id === id);
-      if (!exp) return;
-      exp.status = "completed";
-      exp.progress = PIPELINE;
-      exp.steps = ["Understanding request", "Answering from project data"];
-      exp.findings = [];
-      exp.answer = local.answer;
-      exp.local = true;
-      exp.completedAt = Date.now();
-      exp.contextFiles = [];
-      exp.contextBuildMs = contextBuildMs;
-      exp.aiCallMs = 0;
-      exp.messages.push({
-        role: "assistant",
-        content: local.answer,
         createdAt: Date.now(),
       });
       await writeJson(EXPERIMENTS_FILE, updated);
@@ -3691,6 +3661,13 @@ async function processExperimentThread(expId) {
         });
       }
     });
+    if (isContinuationTask(lastUserContent)) {
+      thread.push({
+        role: "user",
+        content:
+          "Continue the unfinished task from the conversation above. Do the actual next step now: inspect the relevant files, make the requested change when appropriate, and verify it. Do not repeat a status report, recommendation, or tool-limit message. If the task is already complete, explain exactly what changed and how it was verified.",
+      });
+    }
     await updateExp(exp.id, {
       contextFiles: context?.relevantFiles.map((f) => f.path) || [],
       contextBuildMs,

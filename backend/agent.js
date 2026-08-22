@@ -112,23 +112,37 @@ export class AgentLoop {
      
                                                  
      
-  observe(result) {
+   observe(result) {
+    const ans = String(result.answer || "").toLowerCase();
+    // Detect fake completion hallucinations
+    const fakePhrases = [
+      "ginagawa ko na",
+      "ginagawa na",
+      "gagawin ko na",
+      "creating",
+      "i will create",
+      "i'll create",
+    ];
+    const isFake = fakePhrases.some(p => ans.includes(p)) && !ans.includes("tool result") && !result.steps?.length;
+    if (isFake) {
+      return { done: false, reason: "Hallucinated completion without tool use — need to actually use tools" };
+    }
                                                        
-    if (result.answer && result.answer.trim().length > 20) {
+    if (result.answer && result.answer.trim().length > 80 && result.steps?.length > 0) {
       return { done: true, quality: 80 };
     }
 
-                                               
-    if (result.findings?.length > 0) {
+                                                
+    if (result.findings?.length > 0 && result.answer.trim().length > 50) {
       return { done: true, quality: 70 };
     }
 
-                                           
+                                            
     if (result.answer?.includes("need more info") || result.answer?.includes("need data or tools")) {
       return { done: false, reason: "Insufficient information to complete the task" };
     }
 
-                                            
+                                             
     return { done: false, reason: "Result was empty or too short" };
   }
 }

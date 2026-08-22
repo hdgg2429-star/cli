@@ -8,8 +8,9 @@ export class DebuggingSkill extends BaseSkill {
   static name = "debugging";
   static description = "Diagnose errors, find root causes, and suggest fixes";
   static triggers = [
-    /debug|error|exception|undefined|cannot read properties|is not a function|is not defined/i,
-    /typeerror|referenceerror|syntaxerror|rangeerror|stack trace|^at |failed/i,
+    /\b(typeerror|referenceerror|syntaxerror|rangeerror|evalerror|urierror)\s*:/i,
+    /^\s*at\s+.+\(.+:\d+:\d+\)/m,
+    /cannot read propert(?:y|ies)|is not a function|is not defined|unexpected token|unexpected end of (?:json|input)|traceback \(most recent call last\)/i,
     /why (?:is|was|does|did|aren't) .* (?:not |broken|failing|working|crashing)/i,
     /what('s| is| was) (?:causing|wrong|broken|the issue)/i,
     /fix (?:the |this )?(?:bug|error|issue|problem)/i,

@@ -61,6 +61,35 @@ async function writeInsights(insights) {
   await writeJson(INSIGHTS_FILE, insights);
 }
 
+const SUPERSEDE_STOPWORDS = new Set([
+  "ang", "ng", "sa", "na", "mga", "para", "kung", "hindi", "yung", "ito",
+  "iyon", "natin", "lang", "rin", "din", "the", "and", "with", "this",
+  "that", "from", "have", "will", "your", "when", "then", "than", "them",
+  "they", "been", "were", "into", "about", "just", "like", "over", "also",
+  "session", "kulang",
+]);
+
+function significantWords(text) {
+  return String(text || "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 4 && !SUPERSEDE_STOPWORDS.has(w));
+}
+
+// When a task is resolved, older Critical/Warning notes about the same topic
+// must not keep reading as "still pending". Mark overlapping ones superseded.
+function supersedeStale(lines, resolvedText) {
+  const words = new Set(significantWords(resolvedText));
+  if (words.size < 2) return lines;
+  const today = new Date().toISOString().slice(0, 10);
+  return lines.map((line) => {
+    const m = line.match(/^-\s*(?:Critical(?:\s+issue)?|Warning):\s*(.*)$/i);
+    if (!m || line.includes("[superseded")) return line;
+    const overlap = significantWords(m[1]).filter((w) => words.has(w));
+    return overlap.length >= 2 ? `${line} [superseded ${today}]` : line;
+  });
+}
+
                                                             
 
    
@@ -87,6 +116,15 @@ function extractInsights(experiment) {
     const recommendation = extractSection(answer, "Recommendation");
     if (recommendation) {
       insights.push(`Resolution: ${recommendation.slice(0, 300)}`);
+    } else {
+      // Free-form answers have no Recommendation heading; fall back to the
+      // last meaningful paragraph so completed work still gets recorded.
+      const paragraphs = answer
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("#") && !l.startsWith("```"));
+      const last = paragraphs.at(-1);
+      if (last) insights.push(`Resolution: ${last.slice(0, 300)}`);
     }
 
                                           
@@ -217,13 +255,16 @@ async function updateProjectMemory(projectId, insightData, experiment) {
 
   const memory = await readMemory();
   const project = memory.projects[projectId] || { notes: "", patterns: {}, updatedAt: 0 };
-  const lines = project.notes.split("\n").filter(Boolean);
 
                                           
   let added = 0;
+  let lines = project.notes.split("\n").filter(Boolean);
   for (const insight of insights) {
     const normalized = insight.toLowerCase().trim();
-                                                                            
+    // A resolution supersedes older Critical/Warning notes on the same topic.
+    if (/^(resolution|fix applied):/i.test(insight)) {
+      lines = supersedeStale(lines, insight);
+    }
     const isDuplicate = lines.some((l) => {
       const existing = l.replace(/^-\s*/, "").toLowerCase().trim();
       return existing.slice(0, 40) === normalized.slice(0, 40);
@@ -277,7 +318,7 @@ async function updateProjectMemory(projectId, insightData, experiment) {
 async function updateGlobalMemory(experiment, insightData) {
   const memory = await readMemory();
   const existing = memory.global?.notes || "";
-  const lines = existing.split("\n").filter(Boolean);
+  let lines = existing.split("\n").filter(Boolean);
 
                                        
   const task = (experiment.task || "").replace(/\n+/g, " ").trim().slice(0, 150);
@@ -300,6 +341,7 @@ async function updateGlobalMemory(experiment, insightData) {
       (l) => l.replace(/^-\s*/, "").toLowerCase().slice(0, 40) === resLine.toLowerCase().slice(0, 40)
     );
     if (!isDuplicate) {
+      lines = supersedeStale(lines, resLine);
       lines.push(`- ${resLine}`);
     }
   }
