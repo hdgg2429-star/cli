@@ -20,8 +20,14 @@ export class BaseSkill {
   static description = "Base skill — override in subclass";
   static triggers = [];                                                 
   static tools = [];                          
-  static riskLevel = "low";                           
-  static priority = 50;                                                         
+  static riskLevel = "low";
+  static priority = 50;
+  // What evidence proves this kind of task complete. AgentLoop consults this
+  // during VERIFY. Default: informational answers need no mutation evidence.
+  static verificationStrategy = {
+    requireValidationAfterMutation: false,
+    validators: ["inspection", "readback"],
+  };
 
      
                                                 

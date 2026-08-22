@@ -13,13 +13,15 @@ const VALIDATION_CMD_RE =
   /\b(?:npm (?:test|run (?:test|build|lint|typecheck|check|verify))|(?:npx\s+)?(?:tsc(?:\s+--noEmit)?|eslint|oxlint)|node --check|pytest|(?:python -m )?pytest|git (?:diff|status|show)|(?:ls|dir|cat|type|Get-ChildItem|Get-Content)\b)/i;
 
 export class AgentLoop {
-  constructor({ callAI, project, memoryText, trustLevel, brainstormConfig, imageDataUrl }) {
+  constructor({ callAI, project, memoryText, trustLevel, brainstormConfig, imageDataUrl, BrainClass }) {
     this.callAI = callAI;
     this.project = project;
     this.memoryText = memoryText;
     this.trustLevel = trustLevel;
     this.brainstormConfig = brainstormConfig;
     this.imageDataUrl = imageDataUrl;
+    // Injectable for end-to-end tests that script model behavior.
+    this.BrainClass = BrainClass || Brain;
     this.history = [];
   }
 
@@ -58,6 +60,12 @@ export class AgentLoop {
     let stalledIterations = 0;
     let stopReason = null;
 
+    // Recovery ledger: tracks what each iteration actually did so we can
+    // detect repeated identical tool calls and score progress structurally
+    // instead of comparing failure strings alone.
+    const seenCallFingerprints = new Map();
+    const touchedPaths = new Set();
+
     try {
     while (iteration < maxIterations) {
       if (signal.aborted) {
@@ -79,7 +87,7 @@ export class AgentLoop {
         ...(deadline ? { budgetRemainingMs: Math.max(0, deadline - Date.now()) } : {}),
       });
 
-      const brain = new Brain({
+      const brain = new this.BrainClass({
         callAI: this.callAI,
         project: this.project,
         memoryText: this.memoryText,
@@ -128,13 +136,45 @@ export class AgentLoop {
         return this.buildResult(result, iteration, false, null, observation.verified);
       }
 
-      // Dynamic stop: repeated identical failure or no new evidence means
-      // further iterations are unlikely to help.
+      // Dynamic stop: structural progress scoring + repeated identical calls.
+      const runs = result.toolRuns || [];
+
+      let repeatedCalls = 0;
+      for (const r of runs) {
+        const fp = `${r.tool}|${stableKey(r.args)}`;
+        const n = (seenCallFingerprints.get(fp) || 0) + 1;
+        seenCallFingerprints.set(fp, n);
+        if (n >= 2) repeatedCalls++;
+      }
+      let newPaths = 0;
+      for (const r of runs) {
+        if (this.mutatedRun(r)) {
+          const p = String(r.args?.path || "").trim();
+          if (p && !touchedPaths.has(p)) {
+            touchedPaths.add(p);
+            newPaths++;
+          }
+        }
+      }
+      const validationCount = runs.filter((r) => this.validatingRun(r)).length;
+
+      // Progress = new files changed, or fresh evidence produced. Repeating
+      // the same call with the same args counts NEGATIVE.
+      const progressScore =
+        newPaths * 2 +
+        validationCount -
+        repeatedCalls * 2 +
+        ((result.findings || []).length ? 1 : 0);
+
       const noNewEvidence =
-        !(result.toolRuns || []).length && !(result.findings || []).length;
+        !runs.length && !(result.findings || []).length;
       const sameFailureAsBefore =
         observation.reason && observation.reason === lastFailureReason;
-      if (sameFailureAsBefore || noNewEvidence) {
+      if (
+        progressScore <= 0 ||
+        sameFailureAsBefore ||
+        noNewEvidence
+      ) {
         stalledIterations++;
       } else {
         stalledIterations = 0;
@@ -147,7 +187,10 @@ export class AgentLoop {
         break;
       }
 
-      currentTask = `${task}\n\n[Attempt ${iteration} failed verification: ${observation.reason}. Fix the actual problem — use tools, then VERIFY your work (read back files or run a check/test) before answering.]`;
+      const repeatWarning = repeatedCalls
+        ? ` You have now made ${repeatedCalls} tool call(s) with IDENTICAL arguments as before — repeating them will not change anything; change your approach.`
+        : "";
+      currentTask = `${task}\n\n[Attempt ${iteration} failed verification: ${observation.reason}. Fix the actual problem — use tools, then VERIFY your work (read back files or run a check/test) before answering.]${repeatWarning}`;
       onProgress({ phase: "replanning", iteration, reason: observation.reason });
     }
     } catch (err) {
@@ -194,12 +237,14 @@ export class AgentLoop {
   /**
    * VERIFY phase. Decision order:
    *   1. Tool execution metadata (source of truth)
-   *   2. Fake-completion intent (only when there is zero tool evidence)
-   *   3. Filesystem verification of claimed artifacts
+   *   2. Skill verification strategy (what evidence proves THIS task done)
+   *   3. Fake-completion intent (only when there is zero tool evidence)
+   *   4. Filesystem verification of claimed artifacts
    */
   async observe(result) {
     const ans = String(result.answer || "");
     const lower = ans.toLowerCase();
+    const strategy = this.resolveStrategy(result);
     const toolRuns = Array.isArray(result.toolRuns) ? result.toolRuns : [];
     const okRuns = toolRuns.filter((r) => r.ok);
     const failedRuns = toolRuns.filter((r) => !r.ok);
@@ -230,21 +275,8 @@ export class AgentLoop {
       }
       // All tools succeeded — but execution is not outcome. Verify what the
       // run actually produced before granting "verified".
-      const claims = await this.verifyClaims(ans);
-      if (claims.missing.length) {
-        return {
-          done: false,
-          verified: false,
-          quality: 50,
-          reason: `Answer claims these files exist but they were not found: ${claims.missing.join(", ")}`,
-        };
-      }
-      // Claims we just confirmed on disk count as validation evidence.
-      if (claims.claimed.length && !claims.missing.length) {
-        return { done: true, verified: true, quality: 85 };
-      }
 
-      // Outcome check 0: a failing final command is a failing end state.
+      // Outcome check A: a failing final command is a failing end state.
       const lastCmdRun = [...toolRuns]
         .reverse()
         .find(
@@ -262,9 +294,14 @@ export class AgentLoop {
         };
       }
 
-      // Outcome check 0b: an edit we read back and found missing is hard
+      // Outcome check B: an edit we read back and found missing is hard
       // evidence the change did not land.
-      const badEdit = toolRuns.find((r) => r.ok && r.outcome === "unverified");
+      const badEdit = toolRuns.find(
+        (r) =>
+          r.ok &&
+          r.tool === "modify_file" &&
+          ((r.outcome === "unverified" || r.verified === false)),
+      );
       if (badEdit) {
         return {
           done: false,
@@ -274,13 +311,25 @@ export class AgentLoop {
         };
       }
 
-      // Outcome check 1: mutations must be followed by inspection/test/diff.
-      const lastMutationIdx = this.lastIndexOf(toolRuns, (r) => this.isMutation(r));
+      // Outcome check C: claims about files that don't exist.
+      const claims = await this.verifyClaims(ans);
+      if (claims.missing.length) {
+        return {
+          done: false,
+          verified: false,
+          quality: 50,
+          reason: `Answer claims these files exist but they were not found: ${claims.missing.join(", ")}`,
+        };
+      }
+
+      // Outcome check D: mutations must be followed by inspection/test/diff
+      // — unless the skill's strategy says otherwise.
+      const lastMutationIdx = this.lastIndexOf(toolRuns, (r) => this.mutatedRun(r));
       if (lastMutationIdx >= 0) {
         const validatedAfter = toolRuns
           .slice(lastMutationIdx + 1)
-          .some((r) => this.isValidation(r));
-        if (!validatedAfter) {
+          .some((r) => this.validatingRun(r));
+        if (!validatedAfter && strategy.requireValidationAfterMutation !== false) {
           return {
             done: false,
             verified: false,
@@ -289,10 +338,18 @@ export class AgentLoop {
               "Changes were executed but never verified afterward — read back the modified file(s), or run tests/build/diff to confirm the outcome",
           };
         }
+        if (!validatedAfter && strategy.requireValidationAfterMutation === false) {
+          return { done: true, verified: false, quality: 65, note: "Mutation completed without validation evidence per skill strategy" };
+        }
         return { done: true, verified: true, quality: 90 };
       }
 
-      // Outcome check 2: change-claims with zero mutating tools are
+      // Claims we just confirmed on disk count as validation evidence.
+      if (claims.claimed.length && !claims.missing.length) {
+        return { done: true, verified: true, quality: 85 };
+      }
+
+      // Outcome check E: change-claims with zero mutating tools are
       // suspicious ("I fixed the login bug" + only npm test ran).
       if (
         /\b(fixed|patched|refactored|rewrote|implemented)\b/i.test(ans) &&
@@ -403,8 +460,33 @@ export class AgentLoop {
   }
 
   /**
-   * Did this run change project state? (modify_file always; git commit;
-   * execute_command unless it matches the validation/read-only regex)
+   * The skill's verification contract, or a safe default for results that
+   * don't carry one.
+   */
+  resolveStrategy(result) {
+    return (
+      result?._strategy || {
+        requireValidationAfterMutation: true,
+        validators: ["test", "diff", "readback"],
+      }
+    );
+  }
+
+  /** Did this run change project state? Structured field wins; heuristic fallback for legacy runs. */
+  mutatedRun(run) {
+    if (typeof run?.changed === "boolean") return run.changed && run.ok !== false;
+    return this.isMutation(run);
+  }
+
+  /** Does this run produce outcome evidence? Structured field wins; heuristic fallback. */
+  validatingRun(run) {
+    if (typeof run?.validation === "boolean") return run.validation && run.ok !== false;
+    return this.isValidation(run);
+  }
+
+  /**
+   * Did this run change project state? Legacy heuristic — used only when a
+   * run has no structured `changed` field.
    */
   isMutation(run) {
     if (!run?.ok) return false;
@@ -424,8 +506,8 @@ export class AgentLoop {
   }
 
   /**
-   * Does this run produce evidence about the outcome? (inspection, tests,
-   * build/lint checks, read-backs, diffs)
+   * Does this run produce evidence about the outcome? Legacy heuristic —
+   * used only when a run has no structured `validation` field.
    */
   isValidation(run) {
     if (!run?.ok) return false;
@@ -450,4 +532,12 @@ export class AgentLoop {
     }
     return -1;
   }
+}
+
+// Deterministic key for a tool call's arguments — used to detect the model
+// repeating identical calls across iterations.
+function stableKey(args) {
+  if (!args || typeof args !== "object") return "";
+  const keys = Object.keys(args).sort();
+  return keys.map((k) => `${k}=${String(args[k]).slice(0, 120)}`).join("&");
 }

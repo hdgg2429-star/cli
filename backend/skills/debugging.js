@@ -17,7 +17,13 @@ export class DebuggingSkill extends BaseSkill {
   ];
   static tools = ["read_file", "search_files", "scan_project"];
   static riskLevel = "low";
-  static priority = 80;                                                
+  static priority = 80;
+  // A diagnosis is proven by reproducing/testing; if the skill ever mutates
+  // (applying a fix), the fix must be validated like coding work.
+  static verificationStrategy = {
+    requireValidationAfterMutation: true,
+    validators: ["test", "repro", "diff", "readback"],
+  };                                                
 
   static score(task, context = {}) {
     const t = String(task || "").toLowerCase();

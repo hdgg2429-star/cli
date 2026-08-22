@@ -184,8 +184,215 @@ export async function executeTool(name, args, ctx = {}) {
     throw new Error(`No project attached — attach a project first, then I can use ${name}.`);
   }
 
-                                                
-  return tool.execute(args, { project, ctx });
+  // Standardized run envelope. Every caller gets the same structured answer
+  // to: did it run? did state change? did it succeed? does it prove anything?
+  const started = Date.now();
+  // Snapshot BEFORE execution so change detection brackets the real work.
+  const before =
+    name === "execute_command" && project?.path
+      ? await snapshotProject(project.path)
+      : undefined;
+
+  try {
+    const raw = await tool.execute(args, { project, ctx });
+    return await describeRun(tool, name, args, raw, project, Date.now() - started, before);
+  } catch (err) {
+    return {
+      tool: name,
+      args: summarizeArgs(args),
+      ok: false,
+      changed: false,
+      verified: false,
+      validation: false,
+      result: null,
+      error: String(err?.message || err).slice(0, 500),
+      durationMs: Date.now() - started,
+    };
+  }
+}
+
+/**
+ * Structured outcome metadata for a completed tool run.
+ *   ok          - the tool executed without throwing
+ *   changed     - project state was modified (deterministic where possible)
+ *   verified    - this run produced positive evidence of success
+ *   validation  - this run is evidence-bearing (inspection/test/diff)
+ */
+async function describeRun(tool, name, args, raw, project, durationMs, before) {
+  const base = {
+    tool: name,
+    args: summarizeArgs(args),
+    ok: raw?.ok === false ? false : true,
+    changed: null,
+    verified: null,
+    validation: null,
+    exitCode: undefined,
+    timedOut: undefined,
+    result: typeof raw === "object" && raw !== null ? raw : { value: String(raw).slice(0, 200) },
+    error: typeof raw === "object" && raw !== null ? raw.error || undefined : undefined,
+    durationMs,
+  };
+
+  switch (name) {
+    case "modify_file": {
+      base.changed = true;
+      const v = await verifyFileState(project, args?.path, {
+        contains: String(args?.to ?? ""),
+        notContains: String(args?.from ?? ""),
+      });
+      base.verified = !!v.ok;
+      base.validation = !!v.ok;
+      if (!v.ok) base.outcomeReason = v.reason;
+      break;
+    }
+    case "execute_command": {
+      const ec = Number.isFinite(base.result?.exitCode) ? base.result.exitCode : undefined;
+      base.exitCode = ec;
+      base.timedOut = !!base.result?.timedOut;
+      // Deterministic change detection: diff pre/post snapshots.
+      if (before) {
+        const after = await snapshotProject(project.path);
+        base.changed =
+          before === null || after === null ? null : diffSnapshots(before, after);
+      }
+      base.validation = classifyCommand(String(args?.command || ""));
+      base.verified =
+        base.validation && ec === 0 ? true : base.validation ? false : ec === 0 ? null : false;
+      break;
+    }
+    case "git": {
+      const op = String(args?.operation || args?.command || "").toLowerCase();
+      const ec = Number.isFinite(base.result?.exitCode) ? base.result.exitCode : undefined;
+      base.exitCode = ec;
+      if (op === "commit") {
+        base.changed = true;
+        base.verified = ec === 0;
+        base.validation = false;
+      } else {
+        base.changed = false;
+        base.validation = ["status", "diff", "show"].includes(op);
+        base.verified = base.validation ? ec === 0 : false;
+      }
+      break;
+    }
+    case "read_file":
+    case "search_files":
+    case "scan_project":
+    case "analyze_image":
+      base.changed = false;
+      base.validation = true;
+      base.verified = true;
+      break;
+    case "calculate":
+    case "parse_json":
+    case "search_web":
+      base.changed = false;
+      base.validation = false;
+      base.verified = true;
+      break;
+    default:
+      break;
+  }
+
+  // Trim bulky payloads so runs stay cheap to log/feed back.
+  if (base.result && typeof base.result === "object") {
+    delete base.result.content;
+    delete base.result.stdout;
+    delete base.result.stderr;
+  }
+  return base;
+}
+
+function summarizeArgs(args) {
+  if (!args || typeof args !== "object") return {};
+  const out = {};
+  for (const k of ["path", "query", "command", "operation", "expression"]) {
+    if (args[k] !== undefined) out[k] = String(args[k]).slice(0, 160);
+  }
+  if (args.from !== undefined) out.fromLen = String(args.from).length;
+  if (args.to !== undefined) out.toLen = String(args.to).length;
+  return out;
+}
+
+// --- Structured command classification -------------------------------------
+// Table-driven intent detection, centralized HERE so the agent never has to
+// parse command strings itself. Compound commands are split on shell
+// separators; any validating segment marks the whole command as validation.
+const VALIDATION_SEGMENTS = [
+  /^(npm|yarn|pnpm)\s+(run\s+)?(test|tests)\b/,
+  /^(npm|yarn|pnpm)\s+run\s+(build|lint|typecheck|type-check|check|verify)\b/,
+  /^npx\s+(tsc|eslint|oxlint|jest|vitest|mocha|playwright)\b/,
+  /^(tsc|eslint|oxlint|jest|vitest)\b/,
+  /^node\s+--check\b/,
+  /^(python3?|py)\s+-m\s+pytest\b/,
+  /^pytest\b/,
+  /^git\s+(diff|status|show)\b/,
+  /^(ls|dir|cat|type|Get-ChildItem|Get-Content)\b/,
+  /^(node|python3?)\s+\S*(test|spec)\.\w+\b/i,
+];
+
+export function classifyCommand(command) {
+  const cmd = String(command || "");
+  const segments = cmd.split(/\s*(?:&&|;|\|\||\||&)\s*/).filter(Boolean);
+  return segments.some((seg) => VALIDATION_SEGMENTS.some((p) => p.test(seg.trim())));
+}
+
+// --- Deterministic project-change detection --------------------------------
+const MAX_SNAPSHOT_FILES = 4000;
+
+async function snapshotProject(root) {
+  const map = new Map();
+  let count = 0;
+  async function walk(dir, rel) {
+    if (count > MAX_SNAPSHOT_FILES) return;
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") && !SPECIAL_FILES.has(entry.name)) continue;
+      if (SKIP_DIRS.has(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      const relPath = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        await walk(full, relPath);
+        if (count > MAX_SNAPSHOT_FILES) return;
+      } else {
+        count++;
+        try {
+          const st = await fs.stat(full);
+          map.set(relPath, `${st.size}:${st.mtimeMs}`);
+        } catch {}
+      }
+    }
+  }
+  await walk(root, "");
+  return count > MAX_SNAPSHOT_FILES ? null : map;
+}
+
+/**
+ * Detect whether an operation changed files under the project root by
+ * diffing size+mtime snapshots taken around it.
+ * Returns true/false, or null when the project is too large to snapshot.
+ */
+export async function detectProjectChange(project, operation) {
+  if (!project?.path) return null;
+  const before = await snapshotProject(project.path);
+  if (before === undefined || before === null) return null;
+  await operation();
+  const after = await snapshotProject(project.path);
+  if (!after) return null;
+  return diffSnapshots(before, after);
+}
+
+function diffSnapshots(before, after) {
+  if (before.size !== after.size) return true;
+  for (const [k, v] of before) {
+    if (after.get(k) !== v) return true;
+  }
+  return false;
 }
 
                                                                

@@ -1,9 +1,18 @@
 import { BaseSkill } from "./base.js";
-import { toolRegistry, executeTool, verifyFileState } from "../tools/index.js";
+import { toolRegistry, executeTool } from "../tools/index.js";
+
+// Evidence that proves a coding task is complete.
+const CODING_VERIFICATION = {
+  requireValidationAfterMutation: true,
+  validators: ["test", "build", "lint", "typecheck", "diff", "readback"],
+};
 
 export class CodingSkill extends BaseSkill {
   static name = "coding";
   static description = "Write, modify, refactor, and generate code";
+  // What evidence proves completion for this kind of task. AgentLoop asks
+  // this instead of hardcoding per-task verification rules.
+  static verificationStrategy = CODING_VERIFICATION;
   static triggers = [
     /(?:write|create|implement|add|build|generate|make)\s+(?:a\s+)?(?:new\s+)?(?:function|class|component|file|module|service|api|endpoint|route|script|test|utility|helper|hook|middleware)/i,
     /(?:refactor|rewrite|restructure|reorganize|clean ?up|improve)\s+(?:the\s+)?(?:code|function|class|file|module|component)/i,
@@ -112,47 +121,35 @@ Project: ${project.name} (${project.path})
       lastAnswer = result.content || "";
       const calls = result.toolCalls || [];
       if (!calls.length) break;
-      // Execute first tool call only per spec (one at a time)
-      const call = calls[0];
+      // Execute first tool call only per spec (one at a time).
+      // executeTool returns the standardized run envelope:
+      // { tool, args, ok, changed, verified, validation, exitCode, result, error }
+      let run;
       try {
-        const toolResult = await executeTool(call.name, call.args, { project, ctx: { callAI, project, signal } });
-        const run = {
-          tool: call.name,
-          ok: true,
-          args: this.summarizeArgs(call.args),
-          result: typeof toolResult === "object" ? { ...toolResult, content: undefined } : { value: String(toolResult).slice(0, 200) },
-        };
-        // Outcome verification: confirm the effect actually happened.
-        if (call.name === "modify_file") {
-          const v = await verifyFileState(project, call.args?.path, {
-            contains: String(call.args?.to ?? ""),
-            notContains: String(call.args?.from ?? ""),
-          });
-          if (v.ok) run.outcome = "confirmed";
-          else {
-            run.outcome = "unverified";
-            run.outcomeReason = v.reason;
-          }
-        }
-        if (call.name === "execute_command" && Number.isFinite(toolResult?.exitCode)) {
-          run.exitCode = toolResult.exitCode;
-        }
-        toolRuns.push(run);
-        messages.push({
-          role: "assistant",
-          content: lastAnswer,
-          tool_calls: [{ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }],
-        });
-        messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(toolResult) });
+        run = await executeTool(call.name, call.args, { project, ctx: { callAI, project, signal } });
       } catch (err) {
-        toolRuns.push({ tool: call.name, ok: false, args: this.summarizeArgs(call.args), error: err.message });
-        messages.push({
-          role: "assistant",
-          content: lastAnswer,
-          tool_calls: [{ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }],
-        });
-        messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error: err.message }) });
+        run = {
+          tool: call.name,
+          args: {},
+          ok: false,
+          changed: false,
+          verified: false,
+          validation: false,
+          result: null,
+          error: String(err?.message || err).slice(0, 500),
+        };
       }
+      toolRuns.push(run);
+      messages.push({
+        role: "assistant",
+        content: lastAnswer,
+        tool_calls: [{ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }],
+      });
+      messages.push({
+        role: "tool",
+        tool_call_id: call.id,
+        content: JSON.stringify(run.ok ? run.result : { error: run.error, ...(run.result || {}) }),
+      });
       if (loop === 5) break;
     }
 
@@ -166,16 +163,6 @@ Project: ${project.name} (${project.path})
       skill: "coding",
       toolRuns,
     };
-  }
-
-  summarizeArgs(args) {
-    if (!args || typeof args !== "object") return {};
-    const keep = ["path", "query", "command", "operation"];
-    const out = {};
-    for (const k of keep) {
-      if (args[k] !== undefined) out[k] = String(args[k]).slice(0, 120);
-    }
-    return out;
   }
 
   parseSteps(markdown) {

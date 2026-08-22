@@ -141,7 +141,7 @@ ${this.memoryText ? `Memory available: yes (${this.memoryText.length} chars)` : 
         `[brain] Routing to skill: ${SkillClass.name} (confidence: ${plan.confidence}%)`,
       );
       const skill = new SkillClass();
-      return skill.execute(task, {
+      const result = await skill.execute(task, {
         callAI: this.callAI,
         project: this.project,
         memoryText: this.memoryText,
@@ -151,6 +151,10 @@ ${this.memoryText ? `Memory available: yes (${this.memoryText.length} chars)` : 
         relevantFiles: this.project ? [] : [],
         signal,
       });
+      // Attach the skill's verification contract for AgentLoop's VERIFY phase.
+      result._strategy = SkillClass.verificationStrategy || null;
+      result._skillName = SkillClass.name;
+      return result;
     }
 
     console.log(`[brain] No skill matched, using general execution`);
