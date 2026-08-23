@@ -124,6 +124,7 @@ Project: ${project.name} (${project.path})
       // Execute first tool call only per spec (one at a time).
       // executeTool returns the standardized run envelope:
       // { tool, args, ok, changed, verified, validation, exitCode, result, error }
+      const call = calls[0];
       let run;
       try {
         run = await executeTool(call.name, call.args, { project, ctx: { callAI, project, signal } });

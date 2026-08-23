@@ -66,6 +66,13 @@ export class AgentLoop {
     const seenCallFingerprints = new Map();
     const touchedPaths = new Set();
 
+    // Observability: wall-clock and per-iteration timing
+    const runStarted = Date.now();
+    const iterDurations = [];
+    let totalToolCalls = 0;
+    let totalToolTimeMs = 0;
+    let verificationFailures = 0;
+
     try {
     while (iteration < maxIterations) {
       if (signal.aborted) {
@@ -80,6 +87,7 @@ export class AgentLoop {
       }
 
       iteration++;
+      const iterStarted = Date.now();
       onProgress({
         phase: "planning",
         iteration,
@@ -130,11 +138,29 @@ export class AgentLoop {
       });
 
       if (observation.done) {
-        onProgress({ phase: "done", iteration, skill: result.skill, verified: observation.verified });
+        // Record success iteration timing before returning
+        const iterDuration = Date.now() - iterStarted;
+        iterDurations.push(iterDuration);
+        totalToolCalls += (result.toolRuns || []).length;
+        totalToolTimeMs += (result.toolRuns || []).reduce((s, r) => s + (r.durationMs || 0), 0);
+        this.history[this.history.length - 1].durationMs = iterDuration;
+        onProgress({ phase: "done", iteration, skill: result.skill, verified: observation.verified, durationMs: iterDuration });
         // Preserve the observation's verified semantics — done does NOT
         // imply verified (e.g. informational answers are done but unverified).
-        return this.buildResult(result, iteration, false, null, observation.verified);
+        return this.buildResult(result, iteration, false, null, observation.verified, {
+          iterDurations, totalToolCalls, totalToolTimeMs, verificationFailures,
+          totalDurationMs: Date.now() - runStarted,
+        });
       }
+
+      // Observability + dynamic stop bookkeeping
+      const iterDuration = Date.now() - iterStarted;
+      iterDurations.push(iterDuration);
+      totalToolCalls += (result.toolRuns || []).length;
+      totalToolTimeMs += (result.toolRuns || []).reduce((s, r) => s + (r.durationMs || 0), 0);
+      verificationFailures++;
+      this.history[this.history.length - 1].durationMs = iterDuration;
+      this.history[this.history.length - 2].durationMs = iterDuration; // execute shares it
 
       // Dynamic stop: structural progress scoring + repeated identical calls.
       const runs = result.toolRuns || [];
@@ -208,10 +234,15 @@ export class AgentLoop {
 
     if (!stopReason) stopReason = "max_iterations";
     onProgress({ phase: stopReason, iteration });
-    return this.buildResult(lastResult, iteration, true, stopReason);
+    return this.buildResult(lastResult, iteration, true, stopReason, null, {
+      iterDurations, totalToolCalls, totalToolTimeMs, verificationFailures,
+      totalDurationMs: Date.now() - runStarted,
+    });
   }
 
-  buildResult(result, iterations, incomplete, stopReason = null, verified = null) {
+  buildResult(result, iterations, incomplete, stopReason = null, verified = null, _metrics = null) {
+    const m = _metrics || { iterDurations: [], totalToolCalls: 0, totalToolTimeMs: 0, verificationFailures: 0, totalDurationMs: 0 };
+    const avgIterationMs = m.iterDurations.length ? Math.round(m.totalDurationMs / m.iterDurations.length) : 0;
     return {
       answer:
         (incomplete && stopReason === "no_useful_progress") || !result?.answer
@@ -231,6 +262,15 @@ export class AgentLoop {
       uiAnalysis: result?.uiAnalysis || null,
       brainstorm: result?.brainstorm || null,
       webResults: result?.webResults || null,
+      metrics: {
+        totalDurationMs: m.totalDurationMs,
+        avgIterationMs,
+        iterDurations: m.iterDurations,
+        toolCalls: m.totalToolCalls,
+        toolTimeMs: m.totalToolTimeMs,
+        replans: Math.max(0, iterations - 1),
+        verificationFailures: m.verificationFailures,
+      },
     };
   }
 
