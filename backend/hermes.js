@@ -15,6 +15,7 @@
 
 import { initSkills, routeTask, listSkills as getSkillList } from "./skills/index.js";
 import { registerBuiltinTools, toolRegistry } from "./tools/index.js";
+import { initSubagents, subagentManager, subagentRegistry } from "./subagents/index.js";
 import { Brain } from "./brain.js";
 import { AgentLoop } from "./agent.js";
 
@@ -30,8 +31,11 @@ export async function initHermes() {
                        
   registerBuiltinTools();
 
-                        
+                         
   initSkills();
+
+                        
+  initSubagents();
 
   initialized = true;
   console.log("[hermes] All systems initialized");
@@ -144,3 +148,4 @@ export { Brain } from "./brain.js";
 export { AgentLoop } from "./agent.js";
 export { toolRegistry, executeTool, assessRisk, gatedToolDecision } from "./tools/index.js";
 export { skillRegistry, routeTask, listSkills } from "./skills/index.js";
+export { subagentManager, subagentRegistry, initSubagents } from "./subagents/index.js";

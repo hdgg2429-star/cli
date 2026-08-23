@@ -25,7 +25,7 @@ export class CodingSkill extends BaseSkill {
     /(?:landing\s*page|3d|immersive|glass|aesthetic|ui\s*design)/i,
     /(?:create|build|make|generate)\s+(?:a\s+)?(?:new\s+)?(?:landing|page|website|ui|3d)/i,
   ];
-  static tools = ["read_file", "search_files", "scan_project", "modify_file", "execute_command"];
+  static tools = ["read_file", "search_files", "scan_project", "modify_file", "execute_command", "delegate_subagent"];
   static riskLevel = "medium";
   static priority = 70;
 
@@ -81,6 +81,7 @@ CRITICAL RULES - NO FAKE COMPLETION:
 - To inspect files, use read_file / scan_project / search_files
 - To create new files/folders, use execute_command (e.g. mkdir -p, echo, or node to write files)
 - To edit existing files, use modify_file with exact from/to
+- For a focused subtask (pure investigation, test runs, or an isolated fix), use delegate_subagent with agent "explorer" | "tester" | "coder" | "reviewer" and a self-contained task
 - One tool call per turn, then wait for result
 - Always verify: after creating files, read them back or run a check
 
@@ -127,7 +128,7 @@ Project: ${project.name} (${project.path})
       const call = calls[0];
       let run;
       try {
-        run = await executeTool(call.name, call.args, { project, ctx: { callAI, project, signal } });
+        run = await executeTool(call.name, call.args, { project, ctx: { callAI, project, signal, trustLevel } });
       } catch (err) {
         run = {
           tool: call.name,

@@ -308,6 +308,24 @@ async function describeRun(tool, name, args, raw, project, durationMs, before) {
       }
       break;
     }
+    case "delegate_subagent": {
+      // Map the subagent's own structured outcome onto envelope semantics so
+      // the parent AgentLoop verifies delegations with its normal rules:
+      // a mutating subagent still demands parent-level validation afterward.
+      const r = base.result || {};
+      base.changed = r.changed === true;
+      const evidenceCalls = Number(r.evidence?.toolCalls ?? 0);
+      if (!base.ok) {
+        base.validation = false;
+        base.verified = false;
+        break;
+      }
+      base.validation = !r.incomplete && (evidenceCalls > 0 || r.verified === true);
+      base.verified = base.changed
+        ? r.verified === true
+        : !r.incomplete;
+      break;
+    }
     case "read_file":
     case "search_files":
     case "scan_project":
