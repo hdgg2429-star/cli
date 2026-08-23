@@ -321,14 +321,18 @@ export class AgentLoop {
           reason: `Answer claims these files exist but they were not found: ${claims.missing.join(", ")}`,
         };
       }
+      // If the answer's claimed artifacts all exist on disk, that itself is
+      // validation for a create/write mutation — don't demand extra work.
+      if (claims.claimed.length && !claims.missing.length) {
+        return { done: true, verified: true, quality: 85 };
+      }
 
       // Outcome check D: mutations must be followed by inspection/test/diff
       // — unless the skill's strategy says otherwise.
       const lastMutationIdx = this.lastIndexOf(toolRuns, (r) => this.mutatedRun(r));
       if (lastMutationIdx >= 0) {
-        const validatedAfter = toolRuns
-          .slice(lastMutationIdx + 1)
-          .some((r) => this.validatingRun(r));
+        const after = toolRuns.slice(lastMutationIdx + 1);
+        const validatedAfter = after.some((r) => this.validatingRun(r));
         if (!validatedAfter && strategy.requireValidationAfterMutation !== false) {
           return {
             done: false,
@@ -341,12 +345,40 @@ export class AgentLoop {
         if (!validatedAfter && strategy.requireValidationAfterMutation === false) {
           return { done: true, verified: false, quality: 65, note: "Mutation completed without validation evidence per skill strategy" };
         }
-        return { done: true, verified: true, quality: 90 };
-      }
 
-      // Claims we just confirmed on disk count as validation evidence.
-      if (claims.claimed.length && !claims.missing.length) {
-        return { done: true, verified: true, quality: 85 };
+        // Relevance check: path-bearing mutations must be confirmed by a
+        // whole-project command (test/lint/diff) or an inspection of the
+        // mutated paths themselves. "Modified A, then read B" proves nothing.
+        const mutatedPaths = new Set(
+          toolRuns
+            .filter((r) => this.mutatedRun(r) && r.args?.path)
+            .map((r) => String(r.args.path).replace(/\\/g, "/").toLowerCase()),
+        );
+        if (mutatedPaths.size) {
+          const cmdValidation = after.some(
+            (r) => this.validatingRun(r) && r.tool === "execute_command",
+          );
+          const inspections = after.filter(
+            (r) =>
+              this.validatingRun(r) &&
+              ["read_file", "search_files", "analyze_image"].includes(r.tool),
+          );
+          if (
+            !cmdValidation &&
+            inspections.length &&
+            !inspections.some((r) =>
+              mutatedPaths.has(String(r.args?.path || "").replace(/\\/g, "/").toLowerCase()),
+            )
+          ) {
+            return {
+              done: false,
+              verified: false,
+              quality: 50,
+              reason: `Verified unrelated file(s) instead of the change — inspect ${[...mutatedPaths].join(", ")} (read back or run tests)`,
+            };
+          }
+        }
+        return { done: true, verified: true, quality: 90 };
       }
 
       // Outcome check E: change-claims with zero mutating tools are
@@ -363,7 +395,14 @@ export class AgentLoop {
         };
       }
 
-      return { done: true, verified: true, quality: 90 };
+      // Tail: read-only sessions (search, scan, web) produce answers worth
+      // having but nothing state-changing to verify.
+      return {
+        done: true,
+        verified: false,
+        quality: 75,
+        note: "Informational result — no state-changing work to verify",
+      };
     }
 
     // --- 2. No tools ran. Intent phrases are only meaningful here ----------
@@ -474,7 +513,11 @@ export class AgentLoop {
 
   /** Did this run change project state? Structured field wins; heuristic fallback for legacy runs. */
   mutatedRun(run) {
-    if (typeof run?.changed === "boolean") return run.changed && run.ok !== false;
+    if (!run?.ok) return false;
+    if (typeof run.changed === "boolean") return run.changed;
+    // Structured validation intent beats the legacy regex — an explicitly
+    // validating run (npm test, node x.test.js...) is NOT a mutation.
+    if (run.validation === true) return false;
     return this.isMutation(run);
   }
 

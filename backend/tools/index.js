@@ -114,23 +114,43 @@ export const toolRegistry = new ToolRegistry();
 
                                                                
 
-function runCommand(command, cwd, signal) {
+function killTree(child) {
+  try {
+    if (process.platform === "win32" && child.pid) {
+      // cmd.exe wraps our command; killing just the shell orphans grandchildren.
+      exec(`taskkill /pid ${child.pid} /T /F`, { windowsHide: true }, () => {});
+    } else {
+      child.kill("SIGKILL");
+    }
+  } catch {}
+}
+
+function runCommand(command, cwd, signal, timeoutMs = 30000) {
   return new Promise((resolve) => {
+    let wasAborted = false;
+    let didTimeOut = false;
     const child = exec(
       command,
-      { cwd, timeout: 30000, maxBuffer: 1024 * 1024, windowsHide: true },
+      { cwd, maxBuffer: 1024 * 1024, windowsHide: true },
       (err, stdout, stderr) => {
+        clearTimeout(timer);
         resolve({
           exitCode: err ? err.code ?? 1 : 0,
-          timedOut: !!err?.killed,
+          timedOut: didTimeOut && !wasAborted,
+          aborted: wasAborted,
           stdout: String(stdout || "").slice(0, 20000),
           stderr: String(stderr || "").slice(0, 5000),
         });
       },
     );
+    const timer = setTimeout(() => {
+      didTimeOut = true;
+      killTree(child);
+    }, timeoutMs);
     if (signal) {
       const onAbort = () => {
-        try { child.kill(); } catch {}
+        wasAborted = true;
+        killTree(child);
       };
       if (signal.aborted) onAbort();
       else signal.addEventListener("abort", onAbort, { once: true });
@@ -179,7 +199,19 @@ export async function executeTool(name, args, ctx = {}) {
   const tool = toolRegistry.get(name);
   if (!tool) throw new Error(`Unknown tool: ${name}`);
 
-  const project = ctx.project || null;
+  // Normalize context layers. Callers pass either a flat context or
+  // { project, ctx: {...} }; tools must always see ONE flat object.
+  const inner = ctx && typeof ctx === "object" && ctx.ctx ? ctx.ctx : {};
+  const flatCtx = {
+    ...inner,
+    ...ctx,
+    signal: ctx.signal ?? inner.signal,
+    project: ctx.project ?? inner.project,
+    callAI: ctx.callAI ?? inner.callAI,
+  };
+  delete flatCtx.ctx;
+
+  const project = flatCtx.project || null;
   if (tool.requiresProject && !project) {
     throw new Error(`No project attached — attach a project first, then I can use ${name}.`);
   }
@@ -194,7 +226,7 @@ export async function executeTool(name, args, ctx = {}) {
       : undefined;
 
   try {
-    const raw = await tool.execute(args, { project, ctx });
+    const raw = await tool.execute(args, { project, ctx: flatCtx });
     return await describeRun(tool, name, args, raw, project, Date.now() - started, before);
   } catch (err) {
     return {
@@ -249,6 +281,7 @@ async function describeRun(tool, name, args, raw, project, durationMs, before) {
       const ec = Number.isFinite(base.result?.exitCode) ? base.result.exitCode : undefined;
       base.exitCode = ec;
       base.timedOut = !!base.result?.timedOut;
+      base.aborted = !!base.result?.aborted;
       // Deterministic change detection: diff pre/post snapshots.
       if (before) {
         const after = await snapshotProject(project.path);
@@ -294,12 +327,9 @@ async function describeRun(tool, name, args, raw, project, durationMs, before) {
       break;
   }
 
-  // Trim bulky payloads so runs stay cheap to log/feed back.
-  if (base.result && typeof base.result === "object") {
-    delete base.result.content;
-    delete base.result.stdout;
-    delete base.result.stderr;
-  }
+  // NOTE: payloads (content/stdout/stderr) are intentionally kept — they are
+  // pre-capped at their sources and are exactly what the model needs to
+  // react to tool results.
   return base;
 }
 
@@ -714,11 +744,20 @@ export function registerBuiltinTools() {
       const from = String(args.from ?? "");
       const to = String(args.to ?? "");
       if (!p || !from) throw new Error('modify_file requires "path", "from" and "to"');
-      const file = await readProjectFile(project, p);
-      const occurrences = file.content.split(from).length - 1;
+      const abs = resolveSafe(project.path, p);
+      if (!abs) throw new Error(`Invalid path: ${p}`);
+      // Binary files must not go through utf-8 string replacement — it
+      // corrupts them. Refuse explicitly.
+      const buf = await fs.readFile(abs).catch(() => null);
+      if (!buf) throw new Error(`File not found: ${p}`);
+      if (buf.subarray(0, 8000).includes(0)) {
+        throw new Error(`${p} appears to be a binary file — modify_file only supports text files.`);
+      }
+      const content = buf.toString("utf-8");
+      const occurrences = content.split(from).length - 1;
       if (occurrences === 0) throw new Error(`The code to replace was not found in ${p}.`);
       if (occurrences > 1) throw new Error(`The code to replace appears ${occurrences} times in ${p} — be more specific.`);
-      const newContent = file.content.replace(from, () => to);
+      const newContent = content.replace(from, () => to);
       await fs.writeFile(resolveSafe(project.path, p), newContent, "utf-8");
       return { path: p, replaced: from, replacement: to };
     },
@@ -734,7 +773,12 @@ export function registerBuiltinTools() {
     execute: async (args, { project, ctx }) => {
       const command = String(args.command || "").trim();
       if (!command) throw new Error('execute_command requires a "command" argument');
-      const result = await runCommand(command, project.path, ctx?.signal);
+      // Optional per-call timeout (clamped) so callers can bound long commands.
+      const requested = Number(args.timeoutMs);
+      const timeoutMs = Number.isFinite(requested)
+        ? Math.min(120000, Math.max(250, Math.round(requested)))
+        : 30000;
+      const result = await runCommand(command, project.path, ctx?.signal, timeoutMs);
       return { command, ...result };
     },
   });
