@@ -63,6 +63,7 @@ export class Brain {
     trustLevel,
     brainstormConfig,
     imageDataUrl,
+    contextBlock,
   }) {
     this.callAI = callAI;
     this.project = project;
@@ -70,6 +71,9 @@ export class Brain {
     this.trustLevel = trustLevel;
     this.brainstormConfig = brainstormConfig;
     this.imageDataUrl = imageDataUrl;
+    // Optional compacted working context from the ContextManager (Phase 3):
+    // evidence, decisions and files carried across iterations within budget.
+    this.contextBlock = contextBlock || "";
   }
 
   async plan(task, { signal } = {}) {
@@ -91,6 +95,7 @@ ${routed ? `Skill router suggests: ${routed.skill.name} (score: ${routed.score})
 
 ${this.project ? `Project: ${this.project.name} (${this.project.path})` : "No project attached."}
 ${this.memoryText ? `Memory available: yes (${this.memoryText.length} chars)` : "No memory available."}
+${this.contextBlock ? `\nWorking context (compacted evidence from this run — trust this over memory notes):\n${this.contextBlock}\n` : ""}
 `;
 
     try {
@@ -192,6 +197,7 @@ Respond EXACTLY in this structure — the sections and labels are parsed automat
 ${this.memoryText ? `Memory (from past sessions — use this):\n${this.memoryText}\n` : ""}
 Trust level: ${this.trustLevel || 1}.
 
+${this.contextBlock ? `Working context (compacted evidence from this run):\n${this.contextBlock}\n` : ""}
 ${this.project ? `The user has attached a project. Here is its structure:\n\nProject: ${this.project.name} (${this.project.path})\n\nUse these files to give a real answer. Reference exact file paths when possible. If the user wants you to CREATE files, explain you need the coding skill: suggest using /code <task> or ensure project is connected.` : "The user has not attached a project. If they want files created, tell them to connect a project first with /connect. Then provide code as suggestion."}
 `;
 

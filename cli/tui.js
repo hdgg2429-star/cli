@@ -1381,14 +1381,24 @@ function renderToolLog(calls, exp, w, body) {
   });
 }
 
-function thoughtTiming(exp, w, body) {
-  if (exp.status !== "running") return;
-  const startTime = exp.createdAt || Date.now();
-  const elapsedMs = Date.now() - startTime;
-  if (elapsedMs < 200) return;
+export function formatThoughtStamp(exp, now = Date.now()) {
+  if (!exp || exp.status !== "running") return null;
+  const startTime = Number(exp._thoughtStartedAt || exp.createdAt || now);
+  const elapsedMs = Math.max(0, now - startTime);
+  const progress = Array.isArray(exp.progress) ? exp.progress : [];
+  const currentStep = progress.length
+    ? String(progress[progress.length - 1]).trim()
+    : "Working";
+  const label = currentStep || "Working";
   const elapsedLabel =
     elapsedMs < 1000 ? `${elapsedMs}ms` : `${(elapsedMs / 1000).toFixed(1)}s`;
-  body.push(truncateAssemble(w, [[C.orange, "+ Thought: " + elapsedLabel]]));
+  return `+ ${label}: ${elapsedLabel}`;
+}
+
+function thoughtTiming(exp, w, body) {
+  const stamp = formatThoughtStamp(exp, Date.now());
+  if (!stamp) return;
+  body.push(truncateAssemble(w, [[C.orange, stamp]]));
   body.push("");
 }
 
@@ -4026,7 +4036,7 @@ async function handleKey(k) {
     return;
   }
   if (k === "ctrl-c") {
-    // Ctrl+C to clear the chat (as requested) — clears input and chat view, task keeps running in background
+    // Ctrl+C clears only the composer; keep the active conversation visible.
     state.input = "";
     state.cursor = 0;
     state.slash = null;
@@ -4050,39 +4060,13 @@ async function handleKey(k) {
       }, 2500);
       return;
     }
-    if (state.exp || state.chatHistory.length) {
-      // Save current to history before clearing for potential resume
-      if (state.exp && state.exp.id) {
-        // keep in allExperiments, just clear view
-        if (!state.chatHistory.some((h) => h.id === state.exp.id)) {
-          state.chatHistory.push({ ...state.exp });
-          if (state.chatHistory.length > 20) state.chatHistory.shift();
-        }
+    state.status = "Input cleared.";
+    setTimeout(() => {
+      if (state.status === "Input cleared.") {
+        state.status = "";
+        renderFrame();
       }
-      state.exp = null;
-      state.currentConversationId = null;
-      state.view = "chat";
-      state.scroll = 0;
-      state.follow = true;
-      state.showDetails = false;
-      state.status = state.experiments.length
-        ? "Chat cleared — type a new task or /list to browse"
-        : "Chat cleared — type a new task below";
-      setTimeout(() => {
-        if (state.status.startsWith("Chat cleared")) {
-          state.status = "";
-          renderFrame();
-        }
-      }, 2500);
-    } else {
-      state.status = "Chat already clear.";
-      setTimeout(() => {
-        if (state.status === "Chat already clear.") {
-          state.status = "";
-          renderFrame();
-        }
-      }, 1500);
-    }
+    }, 1500);
     return;
   }
   if (k === "ctrl-d") {
@@ -4750,6 +4734,8 @@ async function watchExp(id) {
   watching.add(id);
   state.streamBuffer = "";
   state.streamActive = false;
+  let thoughtStep = "";
+  let thoughtStartedAt = Date.now();
   wsConnect();
   wsSubscribe(id);
   wsTokenCallback = (token) => {
@@ -4765,6 +4751,15 @@ async function watchExp(id) {
       if (!watching.has(id)) break;
       const exp = await api(`/api/experiments/${id}`).catch(() => null);
       if (!exp) continue;
+      const progress = Array.isArray(exp.progress) ? exp.progress : [];
+      const currentStep = progress.length
+        ? String(progress[progress.length - 1]).trim()
+        : "Working";
+      if (currentStep !== thoughtStep) {
+        thoughtStep = currentStep;
+        thoughtStartedAt = Date.now();
+      }
+      exp._thoughtStartedAt = thoughtStartedAt;
       state.exp = exp;
       const idx = state.experiments.findIndex((e) => e.id === exp.id);
       if (idx >= 0) state.experiments[idx] = exp;

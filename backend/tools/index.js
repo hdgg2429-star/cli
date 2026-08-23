@@ -44,19 +44,112 @@ export function assessRisk(tool, args) {
   return { level: "low", reason: "" };
 }
 
-export function gatedToolDecision(tool, args, trustLevel, allowed) {
+export function gatedToolDecision(tool, args, trustLevel, allowed = []) {
   if (tool !== "modify_file" && tool !== "execute_command" && tool !== "git") {
     return { action: "run" };
   }
-  if (allowed.includes(tool)) return { action: "run" };
-  if (trustLevel === 1) {
+  if (Array.isArray(allowed) && allowed.includes(tool)) return { action: "run" };
+  const decision = checkToolPermission(tool, args, trustLevel);
+  if (decision.action === "run") return { action: "run", ...(decision.risk ? { risk: decision.risk } : {}) };
+  return decision;
+}
+
+// --- Trust levels & permission matrix (Phase 4) -----------------------------
+//   0 read_only        inspection tools only
+//   1 suggest          mutations are refused; the model proposes instead
+//   2 modify_project   edits + routine validation commands auto-run
+//   3 execute_broad    installs/state-changing commands/git commits auto-run
+// "ask" is a SOFT boundary (caller may seek approval); "block" is HARD.
+export const TRUST_LEVELS = {
+  0: {
+    name: "read_only",
+    label: "Trust 0 — Read only",
+    rule: "Inspect and answer questions only. Nothing may be modified or executed.",
+  },
+  1: {
+    name: "suggest",
+    label: "Trust 1 — Suggest changes",
+    rule: "Propose changes in chat; the user applies them manually.",
+  },
+  2: {
+    name: "modify_project",
+    label: "Trust 2 — Modify project",
+    rule: "May edit files and run routine validation commands; risky operations need approval.",
+  },
+  3: {
+    name: "execute_broad",
+    label: "Trust 3 — Execute broader commands",
+    rule: "May run state-changing commands, installs, and git commits; destructive operations are still flagged.",
+  },
+};
+
+export function normalizeTrustLevel(value, fallback = 1) {
+  if (value === null || value === undefined || value === "") return fallback;
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(3, Math.max(0, n));
+}
+
+const SAFE_TOOLS = new Set([
+  "read_file",
+  "search_files",
+  "scan_project",
+  "calculate",
+  "parse_json",
+  "analyze_image",
+  "search_web",
+  "delegate_subagent",
+]);
+
+/**
+ * The single source of truth for tool × trust decisions.
+ * Returns { action: "run" | "ask" | "block", reason?, risk? }.
+ */
+export function checkToolPermission(toolName, args, trustLevel) {
+  const trust = normalizeTrustLevel(trustLevel);
+  if (SAFE_TOOLS.has(toolName)) return { action: "run" };
+  if (toolName === "git") {
+    // Read-only git operations are inspection; only history-mutating ones
+    // are gated.
+    const op = String(args?.operation ?? args?.command ?? "").toLowerCase();
+    if (!/^(commit|push|reset|clean|rebase|merge|tag)$/.test(op)) {
+      return { action: "run" };
+    }
+  }
+  const isMutating =
+    toolName === "modify_file" || toolName === "execute_command" || toolName === "git";
+  if (!isMutating) return { action: "run" };
+  if (trust === 0) {
+    return {
+      action: "block",
+      reason: `Trust level 0 is read-only — ${toolName} cannot run.`,
+    };
+  }
+  if (trust === 1) {
     return {
       action: "block",
       reason: "Trust level is Level 1 (suggest only) — the user applies changes manually. Suggest the change instead of performing it.",
     };
   }
-  const risk = assessRisk(tool, args);
-  if (RISK_RANK[risk.level] > TRUST_AUTO[trustLevel]) return { action: "ask", risk };
+  const risk = assessRisk(toolName, args || {});
+  if (
+    toolName === "git" &&
+    String(args?.operation ?? args?.command ?? "").toLowerCase() === "commit" &&
+    trust < 3
+  ) {
+    return {
+      action: "ask",
+      risk,
+      reason: "Git commits require explicit permission (trust level 3).",
+    };
+  }
+  if (RISK_RANK[risk.level] > TRUST_AUTO[trust]) {
+    return {
+      action: "ask",
+      risk,
+      reason: `${risk.reason} Needs approval at trust level ${trust}.`,
+    };
+  }
   return { action: "run", risk };
 }
 
@@ -214,6 +307,28 @@ export async function executeTool(name, args, ctx = {}) {
   const project = flatCtx.project || null;
   if (tool.requiresProject && !project) {
     throw new Error(`No project attached — attach a project first, then I can use ${name}.`);
+  }
+
+  // Central permission enforcement (Phase 4). Applies whenever the caller
+  // supplies a trust level — previously only some call sites gated access,
+  // so a model could reach mutating tools through ungated paths.
+  const hasTrustContext = Number.isFinite(Number(flatCtx.trustLevel));
+  if (hasTrustContext) {
+    const permission = checkToolPermission(name, args, flatCtx.trustLevel);
+    if (permission.action === "block") {
+      return {
+        tool: name,
+        args: summarizeArgs(args),
+        ok: false,
+        changed: false,
+        verified: false,
+        validation: false,
+        result: null,
+        error: `Permission denied: ${permission.reason}`,
+        durationMs: 0,
+        permissionBlocked: true,
+      };
+    }
   }
 
   // Standardized run envelope. Every caller gets the same structured answer

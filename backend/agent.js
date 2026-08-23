@@ -13,7 +13,7 @@ const VALIDATION_CMD_RE =
   /\b(?:npm (?:test|run (?:test|build|lint|typecheck|check|verify))|(?:npx\s+)?(?:tsc(?:\s+--noEmit)?|eslint|oxlint)|node --check|pytest|(?:python -m )?pytest|git (?:diff|status|show)|(?:ls|dir|cat|type|Get-ChildItem|Get-Content)\b)/i;
 
 export class AgentLoop {
-  constructor({ callAI, project, memoryText, trustLevel, brainstormConfig, imageDataUrl, BrainClass }) {
+  constructor({ callAI, project, memoryText, trustLevel, brainstormConfig, imageDataUrl, BrainClass, contextManager }) {
     this.callAI = callAI;
     this.project = project;
     this.memoryText = memoryText;
@@ -22,6 +22,9 @@ export class AgentLoop {
     this.imageDataUrl = imageDataUrl;
     // Injectable for end-to-end tests that script model behavior.
     this.BrainClass = BrainClass || Brain;
+    // Optional Phase-3 seam: bounded evidence/decision carry-over between
+    // iterations. The loop's control flow is unchanged without it.
+    this.contextManager = contextManager || null;
     this.history = [];
   }
 
@@ -53,6 +56,7 @@ export class AgentLoop {
     const signal = controller.signal;
 
     this.history = [];
+    if (this.contextManager) this.contextManager.setTask(task);
     let iteration = 0;
     let currentTask = task;
     let lastResult = null;
@@ -102,6 +106,7 @@ export class AgentLoop {
         trustLevel: this.trustLevel,
         brainstormConfig: this.brainstormConfig,
         imageDataUrl: this.imageDataUrl,
+        contextBlock: this.contextManager ? this.contextManager.build() : "",
       });
 
       // Brain.plan never throws (it falls back to the skill router).
@@ -113,6 +118,20 @@ export class AgentLoop {
       onProgress({ phase: "executing", iteration, skill: plan.skill });
       const result = await brain.execute(plan, currentTask, { signal });
       lastResult = result;
+
+      // Feed the ContextManager so later iterations see compacted evidence
+      // instead of relying on unbounded failure-note accumulation.
+      if (this.contextManager) {
+        this.contextManager.addToolRuns(result.toolRuns || []);
+        for (const finding of result.findings || []) {
+          if (typeof finding === "string" && /^(CRITICAL|WARNING)/i.test(finding)) {
+            this.contextManager.addDecision(finding);
+          }
+        }
+        if (result.subagentRuns) {
+          for (const sr of result.subagentRuns) this.contextManager.addSubagentResult(sr);
+        }
+      }
 
       this.history.push({
         iteration,
@@ -251,6 +270,10 @@ export class AgentLoop {
       findings: result?.findings || [],
       steps: result?.steps || [],
       skill: result?.skill || "general",
+      // Full envelopes from the final iteration — consumers like project
+      // memory need args (changed paths), not just the {tool, ok} summary
+      // stored in history.
+      toolRuns: result?.toolRuns || [],
       iterations,
       history: this.history,
       // Explicit verified value wins; only fall back to !incomplete when the

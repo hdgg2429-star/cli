@@ -19,7 +19,7 @@ function clamp(value, min, max, fallback) {
  * @param {string} opts.task             Self-contained task instructions
  * @param {object|null} opts.project     { name, path }
  * @param {Function} opts.callAI         Provider call injected from the parent
- * @param {number} [opts.parentTrustLevel] Trust of the delegating scope (1-3)
+ * @param {number} [opts.parentTrustLevel] Trust of the delegating scope (0-3)
  * @param {number} [opts.depth]          Delegation depth (0 = main agent)
  * @param {AbortSignal} [opts.signal]
  * @param {number} [opts.timeBudgetMs]   Override the definition default
@@ -54,7 +54,11 @@ export function createSubagentContext({
   //   2. drop tools that don't exist in the registry
   //   3. subagents can never re-delegate (maxDepth=1)
   //   4. a suggest-only parent (trust 1) strips every mutating tool
-  const trustLevel = Math.min(3, Math.max(1, Math.round(Number(parentTrustLevel) || 2)));
+  const parsedTrust = Math.round(Number(parentTrustLevel));
+  const trustLevel = Math.min(
+    3,
+    Math.max(0, Number.isFinite(parsedTrust) ? parsedTrust : 2),
+  );
   const stripMutations = trustLevel < 2;
   const allowedTools = (definition.allowedTools || []).filter(
     (name) =>

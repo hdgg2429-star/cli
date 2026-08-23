@@ -1,17 +1,3 @@
-                                                 
-  
-                                                
-                                                                    
-                                                             
-                                                                  
-                                                            
-  
-                
-                                                                 
-                                                        
-                                                       
-                                                                        
-
 import fs from "fs/promises";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -62,11 +48,45 @@ async function writeInsights(insights) {
 }
 
 const SUPERSEDE_STOPWORDS = new Set([
-  "ang", "ng", "sa", "na", "mga", "para", "kung", "hindi", "yung", "ito",
-  "iyon", "natin", "lang", "rin", "din", "the", "and", "with", "this",
-  "that", "from", "have", "will", "your", "when", "then", "than", "them",
-  "they", "been", "were", "into", "about", "just", "like", "over", "also",
-  "session", "kulang",
+  "ang",
+  "ng",
+  "sa",
+  "na",
+  "mga",
+  "para",
+  "kung",
+  "hindi",
+  "yung",
+  "ito",
+  "iyon",
+  "natin",
+  "lang",
+  "rin",
+  "din",
+  "the",
+  "and",
+  "with",
+  "this",
+  "that",
+  "from",
+  "have",
+  "will",
+  "your",
+  "when",
+  "then",
+  "than",
+  "them",
+  "they",
+  "been",
+  "were",
+  "into",
+  "about",
+  "just",
+  "like",
+  "over",
+  "also",
+  "session",
+  "kulang",
 ]);
 
 function significantWords(text) {
@@ -90,13 +110,6 @@ function supersedeStale(lines, resolvedText) {
   });
 }
 
-                                                            
-
-   
-                                                     
-                                                                  
-                                      
-   
 function extractInsights(experiment) {
   const insights = [];
   const task = experiment.task || "";
@@ -105,13 +118,11 @@ function extractInsights(experiment) {
   const skill = experiment.skill || "general";
   const diagnosis = experiment.diagnosis || null;
 
-                                          
   if (task) {
     const shortTask = task.replace(/\n+/g, " ").trim().slice(0, 300);
     insights.push(`Task: ${shortTask}`);
   }
 
-                                                                                   
   if (answer) {
     const recommendation = extractSection(answer, "Recommendation");
     if (recommendation) {
@@ -127,28 +138,33 @@ function extractInsights(experiment) {
       if (last) insights.push(`Resolution: ${last.slice(0, 300)}`);
     }
 
-                                          
     const titleLine = answer.split("\n").find((l) => l.startsWith("# "));
     if (titleLine) {
-      insights.push(`Summary: ${titleLine.replace(/^#+\s*/, "").slice(0, 200)}`);
+      insights.push(
+        `Summary: ${titleLine.replace(/^#+\s*/, "").slice(0, 200)}`,
+      );
     }
   }
 
-                                                        
   for (const f of findings) {
     const trimmed = f.trim();
     if (!trimmed) continue;
     const lower = trimmed.toLowerCase();
     if (lower.startsWith("critical:")) {
-      insights.push(`Critical: ${trimmed.replace(/^critical:\s*/i, "").slice(0, 200)}`);
+      insights.push(
+        `Critical: ${trimmed.replace(/^critical:\s*/i, "").slice(0, 200)}`,
+      );
     } else if (lower.startsWith("warning:")) {
-      insights.push(`Warning: ${trimmed.replace(/^warning:\s*/i, "").slice(0, 200)}`);
+      insights.push(
+        `Warning: ${trimmed.replace(/^warning:\s*/i, "").slice(0, 200)}`,
+      );
     } else if (lower.startsWith("suggestion:")) {
-      insights.push(`Suggestion: ${trimmed.replace(/^suggestion:\s*/i, "").slice(0, 200)}`);
+      insights.push(
+        `Suggestion: ${trimmed.replace(/^suggestion:\s*/i, "").slice(0, 200)}`,
+      );
     }
   }
 
-                          
   if (diagnosis?.cause) {
     insights.push(`Bug cause: ${diagnosis.cause.slice(0, 200)}`);
   }
@@ -159,57 +175,93 @@ function extractInsights(experiment) {
     insights.push(`Fix applied: ${diagnosis.fix.slice(0, 200)}`);
   }
 
-                      
   if (experiment.contextFiles?.length) {
     const files = experiment.contextFiles.slice(0, 8);
     insights.push(`Files: ${files.join(", ")}`);
   }
 
-                  
   if (experiment.toolCalls?.length) {
     const tools = [...new Set(experiment.toolCalls.map((t) => t.name))];
     insights.push(`Tools used: ${tools.join(", ")}`);
   }
 
-                      
   if (skill === "brainstorming" && experiment.brainstorm) {
     const bs = experiment.brainstorm;
     if (bs.iterations?.length) {
       insights.push(
-        `Brainstorm: ${bs.iterations.length} iterations, best score ${bs.iterations.at(-1)?.bestScore || "?"}/10`
+        `Brainstorm: ${bs.iterations.length} iterations, best score ${bs.iterations.at(-1)?.bestScore || "?"}/10`,
       );
     }
   }
 
-                                                                 
   const themes = extractThemes(task, answer);
 
   return { insights: insights.filter(Boolean).slice(0, 15), themes };
 }
 
-   
-                                                                           
-   
 function extractThemes(task, answer) {
   const stopWords = new Set([
-    "the", "a", "an", "is", "are", "was", "were", "why", "what", "how",
-    "do", "does", "did", "my", "it", "to", "of", "in", "on", "for",
-    "with", "and", "or", "not", "can", "you", "help", "me", "find",
-    "investigate", "debug", "check", "look", "at", "this", "that",
-    "error", "bug", "fix", "need", "about", "please", "just",
-    "working", "stopped", "issue", "problem", "file", "code",
+    "the",
+    "a",
+    "an",
+    "is",
+    "are",
+    "was",
+    "were",
+    "why",
+    "what",
+    "how",
+    "do",
+    "does",
+    "did",
+    "my",
+    "it",
+    "to",
+    "of",
+    "in",
+    "on",
+    "for",
+    "with",
+    "and",
+    "or",
+    "not",
+    "can",
+    "you",
+    "help",
+    "me",
+    "find",
+    "investigate",
+    "debug",
+    "check",
+    "look",
+    "at",
+    "this",
+    "that",
+    "error",
+    "bug",
+    "fix",
+    "need",
+    "about",
+    "please",
+    "just",
+    "working",
+    "stopped",
+    "issue",
+    "problem",
+    "file",
+    "code",
   ]);
 
   const text = `${task} ${answer}`.toLowerCase();
-  const words = text.split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !stopWords.has(w));
+  const words = text
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3 && !stopWords.has(w));
 
-                         
   const freq = {};
   for (const w of words) {
     freq[w] = (freq[w] || 0) + 1;
   }
 
-                                                                    
   const sorted = Object.entries(freq)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 10);
@@ -217,9 +269,6 @@ function extractThemes(task, answer) {
   return sorted.filter(([_, count]) => count >= 2).map(([word]) => word);
 }
 
-   
-                                              
-   
 function extractSection(markdown, sectionName) {
   const lines = markdown.split("\n");
   let inSection = false;
@@ -241,12 +290,6 @@ function extractSection(markdown, sectionName) {
   return sectionLines.join(" ").slice(0, 400) || null;
 }
 
-                                                            
-
-   
-                                           
-                                                   
-   
 async function updateProjectMemory(projectId, insightData, experiment) {
   if (!projectId) return 0;
 
@@ -254,9 +297,12 @@ async function updateProjectMemory(projectId, insightData, experiment) {
   if (!insights.length && !themes.length) return 0;
 
   const memory = await readMemory();
-  const project = memory.projects[projectId] || { notes: "", patterns: {}, updatedAt: 0 };
+  const project = memory.projects[projectId] || {
+    notes: "",
+    patterns: {},
+    updatedAt: 0,
+  };
 
-                                          
   let added = 0;
   let lines = project.notes.split("\n").filter(Boolean);
   for (const insight of insights) {
@@ -275,21 +321,17 @@ async function updateProjectMemory(projectId, insightData, experiment) {
     }
   }
 
-                                      
   const patterns = project.patterns || {};
   for (const theme of themes) {
     patterns[theme] = (patterns[theme] || 0) + 1;
   }
 
-                                                                           
   let notes = lines.join("\n");
   if (notes.length > MAX_PROJECT_NOTES) {
-                                                                   
     const splitPoint = Math.floor(lines.length * 0.4);
     const oldLines = lines.slice(0, splitPoint);
     const recentLines = lines.slice(splitPoint);
 
-                                               
     const topPatterns = Object.entries(patterns)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 5)
@@ -310,35 +352,35 @@ async function updateProjectMemory(projectId, insightData, experiment) {
   return added;
 }
 
-                                                            
-
-   
-                                                               
-   
 async function updateGlobalMemory(experiment, insightData) {
   const memory = await readMemory();
   const existing = memory.global?.notes || "";
   let lines = existing.split("\n").filter(Boolean);
 
-                                       
-  const task = (experiment.task || "").replace(/\n+/g, " ").trim().slice(0, 150);
+  const task = (experiment.task || "")
+    .replace(/\n+/g, " ")
+    .trim()
+    .slice(0, 150);
   if (task) {
     const taskLine = `Worked on: ${task}`;
     const isDuplicate = lines.some(
-      (l) => l.replace(/^-\s*/, "").toLowerCase().slice(0, 40) === taskLine.toLowerCase().slice(0, 40)
+      (l) =>
+        l.replace(/^-\s*/, "").toLowerCase().slice(0, 40) ===
+        taskLine.toLowerCase().slice(0, 40),
     );
     if (!isDuplicate) {
       lines.push(`- ${taskLine}`);
     }
   }
 
-                            
   const answer = experiment.answer || "";
   const recommendation = extractSection(answer, "Recommendation");
   if (recommendation) {
     const resLine = `Resolved: ${recommendation.slice(0, 200)}`;
     const isDuplicate = lines.some(
-      (l) => l.replace(/^-\s*/, "").toLowerCase().slice(0, 40) === resLine.toLowerCase().slice(0, 40)
+      (l) =>
+        l.replace(/^-\s*/, "").toLowerCase().slice(0, 40) ===
+        resLine.toLowerCase().slice(0, 40),
     );
     if (!isDuplicate) {
       lines = supersedeStale(lines, resLine);
@@ -346,7 +388,6 @@ async function updateGlobalMemory(experiment, insightData) {
     }
   }
 
-                            
   for (const f of experiment.findings || []) {
     const lower = f.toLowerCase();
     if (lower.startsWith("critical:")) {
@@ -359,22 +400,21 @@ async function updateGlobalMemory(experiment, insightData) {
     }
   }
 
-                      
   if (experiment.skill) {
     const skillLine = `Skill used: ${experiment.skill}`;
-    const exists = lines.some((l) => l.toLowerCase() === skillLine.toLowerCase());
+    const exists = lines.some(
+      (l) => l.toLowerCase() === skillLine.toLowerCase(),
+    );
     if (!exists) {
       lines.push(`- ${skillLine}`);
     }
   }
 
-                           
   const topics = memory.global?.topics || {};
   for (const theme of insightData?.themes || []) {
     topics[theme] = (topics[theme] || 0) + 1;
   }
 
-                     
   let notes = lines.join("\n");
   if (notes.length > MAX_GLOBAL_NOTES) {
     const splitPoint = Math.floor(lines.length * 0.4);
@@ -400,11 +440,6 @@ async function updateGlobalMemory(experiment, insightData) {
   await writeMemory(memory);
 }
 
-                                                            
-
-   
-                                                            
-   
 async function saveInsightHistory(experiment, insightData) {
   const data = await readInsights();
 
@@ -417,17 +452,15 @@ async function saveInsightHistory(experiment, insightData) {
     timestamp: Date.now(),
   });
 
-                              
   if (data.experiments.length > 200) {
     data.experiments = data.experiments.slice(-200);
   }
 
-                              
   if (experiment.skill) {
-    data.patterns[experiment.skill] = (data.patterns[experiment.skill] || 0) + 1;
+    data.patterns[experiment.skill] =
+      (data.patterns[experiment.skill] || 0) + 1;
   }
 
-                                                 
   if (!data.themeFrequency) data.themeFrequency = {};
   for (const theme of insightData.themes) {
     data.themeFrequency[theme] = (data.themeFrequency[theme] || 0) + 1;
@@ -436,40 +469,32 @@ async function saveInsightHistory(experiment, insightData) {
   await writeInsights(data);
 }
 
-                                                            
-
-   
-                                                                   
-                                           
-   
 export async function autoLearn(experiment) {
-  if (!experiment || experiment.status !== "completed") return { added: 0, insights: [] };
+  if (!experiment || experiment.status !== "completed")
+    return { added: 0, insights: [] };
 
-                          
   const insightData = extractInsights(experiment);
   if (!insightData.insights.length) return { added: 0, insights: [] };
 
-                          
   let added = 0;
   if (experiment.projectId) {
-    added = await updateProjectMemory(experiment.projectId, insightData, experiment);
+    added = await updateProjectMemory(
+      experiment.projectId,
+      insightData,
+      experiment,
+    );
   }
 
-                         
   await updateGlobalMemory(experiment, insightData);
 
-                             
   await saveInsightHistory(experiment, insightData);
 
   console.log(
-    `[memory] Auto-learned ${added} new insights from experiment ${experiment.id} (${insightData.insights.length} extracted, ${insightData.themes.length} themes)`
+    `[memory] Auto-learned ${added} new insights from experiment ${experiment.id} (${insightData.insights.length} extracted, ${insightData.themes.length} themes)`,
   );
   return { added, insights: insightData.insights };
 }
 
-   
-                                
-   
 export async function getMemoryStats() {
   const memory = await readMemory();
   const insights = await readInsights();

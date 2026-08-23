@@ -18,6 +18,8 @@ import { registerBuiltinTools, toolRegistry } from "./tools/index.js";
 import { initSubagents, subagentManager, subagentRegistry } from "./subagents/index.js";
 import { Brain } from "./brain.js";
 import { AgentLoop } from "./agent.js";
+import { ContextManager } from "./contextManager.js";
+import { retrieveMemory, recordTaskResult } from "./memoryStore.js";
 
 let initialized = false;
 
@@ -53,7 +55,7 @@ export async function processTask(task, context = {}) {
 
   const {
     project = null,
-    memoryText = null,
+    memoryText: callerMemoryText = undefined,
     trustLevel = 1,
     callAI,
     brainstormConfig = null,
@@ -61,13 +63,25 @@ export async function processTask(task, context = {}) {
     useAgentLoop, // true = force agent loop, false = force direct Brain, undefined = auto
     maxIterations,
     timeBudgetMs,
+    sessionId = "default",
   } = context;
 
   if (!callAI) throw new Error("callAI function is required");
 
+  // Phase 2 — Memory retrieval. When the caller has not supplied memory
+  // text, pull relevant project memory (.hermes/memory) instead of nothing.
+  let memoryText = callerMemoryText;
+  if (memoryText === undefined && project?.path) {
+    try {
+      memoryText = await retrieveMemory({ projectPath: project.path, task, sessionId });
+    } catch {
+      memoryText = null;
+    }
+  }
+
   const fullContext = {
     project,
-    memoryText,
+    memoryText: memoryText ?? null,
     trustLevel,
     callAI,
     brainstormConfig,
@@ -83,22 +97,37 @@ export async function processTask(task, context = {}) {
       : needsTools(task, { project, memoryText, trustLevel });
 
   if (wantsLoop) {
-    const agent = new AgentLoop(fullContext);
-    return agent.run(task, {
+    const contextManager = new ContextManager({});
+    const agent = new AgentLoop({ ...fullContext, contextManager });
+    const result = await agent.run(task, {
       maxIterations,
       timeBudgetMs,
       onProgress: (progress) => {},
     });
+    await persistMemory(project, task, result, sessionId);
+    return result;
   }
 
   const brain = new Brain(fullContext);
   const plan = await brain.plan(task);
   const result = await brain.execute(plan, task);
+  await persistMemory(project, task, { ...result, plan }, sessionId);
 
   return {
     ...result,
     plan,
   };
+}
+
+/**
+ * Phase 2 — write the outcome of a run into project-local memory
+ * (.hermes/memory). Best-effort: failures are swallowed by design.
+ */
+async function persistMemory(project, task, result, sessionId) {
+  if (!project?.path) return;
+  try {
+    await recordTaskResult({ projectPath: project.path, task, result, sessionId });
+  } catch {}
 }
 
 function needsTools(task, routeContext) {
@@ -146,6 +175,20 @@ export function getHermesStatus() {
                            
 export { Brain } from "./brain.js";
 export { AgentLoop } from "./agent.js";
-export { toolRegistry, executeTool, assessRisk, gatedToolDecision } from "./tools/index.js";
+export { ContextManager } from "./contextManager.js";
+export {
+  ProjectMemory,
+  retrieveMemory,
+  recordTaskResult,
+} from "./memoryStore.js";
+export {
+  toolRegistry,
+  executeTool,
+  assessRisk,
+  gatedToolDecision,
+  checkToolPermission,
+  TRUST_LEVELS,
+  normalizeTrustLevel,
+} from "./tools/index.js";
 export { skillRegistry, routeTask, listSkills } from "./skills/index.js";
 export { subagentManager, subagentRegistry, initSubagents } from "./subagents/index.js";
